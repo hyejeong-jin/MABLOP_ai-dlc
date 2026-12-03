@@ -371,7 +371,8 @@ export interface DraftProvenance {
 // The server decides the tier: a verified grantId gives "quality", no grantId gives "lite".
 export type DraftTier = "quality" | "lite";
 
-// generate-draft response. tier is always present; liteRemaining only for lite drafts.
+export type DraftProvider = "bedrock" | "gemini";
+
 export interface DraftResponse {
   draftId: string;
   markdown: string;
@@ -380,6 +381,7 @@ export interface DraftResponse {
   generalStyle?: boolean;
   provenance?: DraftProvenance;
   tier?: DraftTier;
+  provider?: DraftProvider;
   liteRemaining?: number;
 }
 
@@ -387,5 +389,74 @@ export interface DraftResponse {
 export interface GetUsageResponse {
   liteDrafts?: { used: number; limit: number };
 }
+
+export type AdminGeminiKeyAction =
+  | "admin-gemini-key-status"
+  | "admin-gemini-key-register"
+  | "admin-gemini-key-rotate"
+  | "admin-gemini-key-disable";
+export interface GeminiKeyStatus {
+  configured: boolean;
+  status: "active" | "disabled" | "not_configured";
+  createdAt?: string | null;
+  rotatedAt?: string | null;
+  lastUsedAt?: string | null;
+  keyFingerprint?: string | null;
+}
+
+export const getGeminiKeyStatus = () =>
+  postJson<GeminiKeyStatus>({ action: "admin-gemini-key-status" });
+export const registerGeminiKey = (key: string) =>
+  postJson<GeminiKeyStatus>({ action: "admin-gemini-key-register", key });
+export const rotateGeminiKey = (key: string) =>
+  postJson<GeminiKeyStatus>({ action: "admin-gemini-key-rotate", key });
+export const disableGeminiKey = () =>
+  postJson<GeminiKeyStatus>({ action: "admin-gemini-key-disable" });
+
+export interface AdminCostRow {
+  provider: string;
+  modelId: string;
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheHits: number;
+  failedCalls: number;
+  pricingStatus: "registered" | "unregistered" | string;
+  estimatedUsd: number | null;
+  currency: string;
+  pricingNote?: string | null;
+}
+
+export interface AdminCostTotals {
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheHits: number;
+  failedCalls: number;
+  pricedTotalUsd: number;
+  currency: string;
+}
+
+export interface AdminCostUser {
+  userId: string;
+  loginId: string;
+  role: "admin" | "member" | string;
+  rows: AdminCostRow[];
+  totals: AdminCostTotals;
+  unpricedUsage: AdminCostRow[];
+  empty: boolean;
+}
+
+export interface AdminCostSummary {
+  month: string;
+  users: AdminCostUser[];
+  totals: AdminCostTotals;
+  unpricedTotals: AdminCostTotals & { rows: AdminCostRow[] };
+  currency: string;
+  empty: boolean;
+}
+
+export const getAdminCostSummary = (month: string) =>
+  postJson<AdminCostSummary>({ action: "admin-cost-summary", month });
 
 export const IGNORED_IDENTITY_FIELDS = ["userId", "loginId", "s3Key", "key", "userPrefix"] as const;

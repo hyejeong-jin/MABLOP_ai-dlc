@@ -15,6 +15,8 @@ import auth_log
 import auth_messages
 import bedrock
 import draft_history
+import gemini_key_store
+import gemini_policy
 import image_analyzer
 import index_store
 import prompt_builder
@@ -186,6 +188,40 @@ def normalize_placeholders(
     return text
 
 
+# Injectable transport for tests. Production wiring may replace this with a Gemini SDK adapter.
+_gemini_transport = None
+
+
+def set_gemini_transport(transport) -> None:
+    """Inject a fake Gemini transport; the transport receives the key only at this boundary."""
+    global _gemini_transport
+    _gemini_transport = transport
+
+
+def gemini_generate(prompt: str, model_id: str, max_tokens: int = 4096) -> str:
+    """Call Gemini through the server-side key boundary, never returning or storing the key."""
+    key = gemini_key_store.get_active_secret()
+    if not key:
+        raise MablopError("provider_unavailable", "Gemini provider is unavailable")
+    transport = _gemini_transport
+    if transport is None:
+        raise MablopError("provider_unavailable", "Gemini provider is unavailable")
+    if callable(transport):
+        response = transport(prompt=prompt, model=model_id, api_key=key, max_tokens=max_tokens)
+    elif hasattr(transport, "generate"):
+        response = transport.generate(prompt=prompt, model=model_id, api_key=key, max_tokens=max_tokens)
+    else:
+        raise MablopError("provider_unavailable", "Gemini provider is unavailable")
+    text = _extract_text(response)
+    if not text:
+        usage_meter.record_provider_call("gemini", model_id, failed=True)
+        raise MablopError("provider_schema_invalid", "Gemini provider returned no draft")
+    usage_meter.record_provider_call(
+        "gemini", model_id, input_tokens=max(1, len(prompt) // 4), output_tokens=max(1, len(text) // 4)
+    )
+    return text
+
+
 def generate_from_prompt(
     prompt: str,
     image_count: int,
@@ -194,6 +230,7 @@ def generate_from_prompt(
     image_names: dict | None = None,
     title: str | None = None,
     tier: str = TIER_QUALITY,
+    provider: str = "bedrock",
 ) -> dict:
     """Generate+normalize+store a Draft from an assembled prompt (2.7,2.8,2.9,3.6,3.7,4.1,4.2).
 
@@ -203,7 +240,8 @@ def generate_from_prompt(
     returned as `draftKey`), then records it in the Draft_Index. A failed index
     update never fails the generation (Req 22.4; design D20).
     """
-    raw = bedrock.text_generate(prompt, _model_for_tier(tier))
+    model_id = _model_for_tier(tier) if provider == "bedrock" else gemini_policy.draft_model()
+    raw = bedrock.text_generate(prompt, model_id) if provider == "bedrock" else gemini_generate(prompt, model_id)
     markdown = normalize_placeholders(
         raw, image_count, captions=captions, image_names=image_names
     )
@@ -217,7 +255,11 @@ def generate_from_prompt(
     except Exception as err:  # noqa: BLE001 - the draft is stored; list-drafts back-fills the entry (Req 22.4, 22.6)
         auth_log.log("draft-record", f"error:{type(err).__name__}", _acting_user_id())
 
-    return {"draftId": draft_id, "markdown": markdown, "draftKey": draft_key}
+    result = {"draftId": draft_id, "markdown": markdown, "draftKey": draft_key}
+    if provider == "gemini":
+        result.update({"provider": provider, "model": model_id, "cache": {"hit": False},
+                       "cost": {"status": "unregistered"}})
+    return result
 
 
 def _acting_user_id():
@@ -391,7 +433,7 @@ def load_research_context(run_id=None, info_source_ids=None, voc_ids=None):
             "runId": run_id or None, "runStatus": run_status}
 
 
-def build_provenance(draft_id, markdown, research_context, general_style, created_at=None) -> dict:
+def build_provenance(draft_id, markdown, research_context, general_style, created_at=None, provider="bedrock", model=None, cache=None, cost=None) -> dict:
     """Provenance record for a draft that used research/VOC input (Req 6.3, 9.4, 13.4).
 
     A fact segment needs a sourceId that is among the loaded sources; otherwise
@@ -435,6 +477,10 @@ def build_provenance(draft_id, markdown, research_context, general_style, create
         "vocIds": [v["vocId"] for v in ctx.get("voc") or []],
         "segments": segments,
         "generalStyle": bool(general_style),
+        "provider": provider,
+        "model": model,
+        "cache": cache or {"hit": False},
+        "cost": cost or {"status": "estimated" if provider == "bedrock" else "unregistered"},
         "createdAt": created_at or datetime.datetime.now(datetime.timezone.utc).isoformat(),
     }
 
@@ -459,7 +505,7 @@ def _material_entry(payload: dict):
     return {"vocId": "pasted-material", "body": text, "sourceLabel": "user-input"}
 
 
-def generate_draft(payload: dict, tier: str = TIER_QUALITY) -> dict:
+def generate_draft(payload: dict, tier: str = TIER_QUALITY, provider: str | None = None) -> dict:
     """Full generate-draft flow (2.1-2.9, 3.6-3.7, 4.1-4.2; Design Drafting Flow).
 
     embed input -> cosine Top_K -> load profile -> build prompt -> generate ->
@@ -472,6 +518,13 @@ def generate_draft(payload: dict, tier: str = TIER_QUALITY) -> dict:
     if tier not in TIERS:
         raise MablopError("internal_error")
     payload = payload or {}
+    provider = gemini_policy.validate_draft_provider(
+        provider if provider is not None else payload.get("draftProvider")
+    )
+    if provider == "gemini":
+        policy = gemini_policy.gemini_draft_policy()
+        if not policy["enabled"] or not policy["budget"].get("available", True):
+            raise MablopError("quota_exceeded", "Gemini draft budget is unavailable")
     raw_keys = payload.get("imageKeys") or []
     # Only the acting user's own image keys are accepted; nothing is read before this check (Req 8.7).
     s3store.assert_own_image_keys(raw_keys)
@@ -489,20 +542,29 @@ def generate_draft(payload: dict, tier: str = TIER_QUALITY) -> dict:
         research_context["voc"] = list(research_context["voc"]) + [material]
 
     # A lite draft takes its quota slot before any Bedrock call; a failed generation gives it back.
-    remaining = usage_meter.reserve_lite_draft() if tier == TIER_LITE else None
+    remaining = usage_meter.reserve_lite_draft() if tier == TIER_LITE and provider == "bedrock" else None
     try:
-        result = _generate_for_request(payload, image_keys, research_context, tier)
+        result = _generate_for_request(payload, image_keys, research_context, tier, provider)
     except Exception:
-        if tier == TIER_LITE:
+        if tier == TIER_LITE and provider == "bedrock":
             usage_meter.release_lite_draft()
-        raise
+        if provider == "gemini" and gemini_policy.fallback_allowed(
+            payload.get("allowProviderFallback"),
+            policy=payload.get("_geminiFallbackPolicy"),
+        ) and payload.get("_bedrockFallbackAuthorized", False):
+            fallback_payload = dict(payload)
+            fallback_payload.pop("draftProvider", None)
+            result = _generate_for_request(fallback_payload, image_keys, research_context, tier, "bedrock")
+            result["providerFallback"] = {"from": "gemini", "to": "bedrock"}
+        else:
+            raise
     result["tier"] = tier
     if remaining is not None:
         result["liteRemaining"] = remaining
     return result
 
 
-def _generate_for_request(payload: dict, image_keys: list, research_context, tier: str) -> dict:
+def _generate_for_request(payload: dict, image_keys: list, research_context, tier: str, provider: str = "bedrock") -> dict:
     """Retrieve, build the prompt, generate and store one validated draft request (see generate_draft)."""
     title = payload.get("title")
     outline = payload.get("outline")
@@ -533,13 +595,18 @@ def _generate_for_request(payload: dict, image_keys: list, research_context, tie
         image_names=image_names,
         title=title,
         tier=tier,
+        provider=provider,
     )
     result["topK"] = len(chunks)
     result["generalStyle"] = general_style
     if research_context is not None:  # additive only; absent for legacy requests
         result["researchSourceIds"] = [s["sourceId"] for s in research_context["sources"]]
         result["vocIds"] = [v["vocId"] for v in research_context["voc"]]
-        provenance = build_provenance(result["draftId"], result["markdown"], research_context, general_style)
+        provenance = build_provenance(
+            result["draftId"], result["markdown"], research_context, general_style,
+            provider=provider, model=result.get("model") or (_model_for_tier(tier) if provider == "bedrock" else gemini_policy.draft_model()),
+            cache=result.get("cache"), cost=result.get("cost"),
+        )
         s3store.put_json(_provenance_key(result["draftId"]), provenance)
         result["researchRunId"] = research_context.get("runId")
         result["provenance"] = provenance

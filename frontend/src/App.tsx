@@ -14,17 +14,23 @@ import { LATEST_VERSION, UpdateNotesDialog } from "./components/UpdateNotesDialo
 import { SiteFooter } from "./components/SiteFooter";
 import { asset } from "./config";
 
-type View = "style" | "research" | "draft" | "result" | "voice" | "profile" | "admin";
+type View = "style" | "research" | "draft" | "result" | "voice" | "profile" | "admin-users" | "admin-gemini" | "admin-voc" | "admin-cost";
 type Dialog = "manual" | "notes" | null;
 
-const TABS: { id: View; label: string; Icon: typeof BookOpen; adminOnly?: boolean }[] = [
+const MEMBER_TABS: { id: View; label: string; Icon: typeof BookOpen; ariaLabel?: string }[] = [
   { id: "style", label: "스타일 학습", Icon: BookOpen },
   { id: "research", label: "글 재료 수집", Icon: Search },
   { id: "draft", label: "초안 작성", Icon: PenLine },
   { id: "result", label: "결과", Icon: FileText },
   { id: "voice", label: "사용자의 목소리함", Icon: Mic },
   { id: "profile", label: "마이페이지", Icon: User },
-  { id: "admin", label: "관리", Icon: ShieldCheck, adminOnly: true },
+];
+
+const ADMIN_TABS: { id: View; label: string; Icon: typeof BookOpen; ariaLabel?: string }[] = [
+  { id: "admin-users", label: "관리자 계정 관리", ariaLabel: "관리", Icon: ShieldCheck },
+  { id: "admin-gemini", label: "Gemini key", Icon: ShieldCheck },
+  { id: "admin-voc", label: "VOC 운영 게시판", Icon: Mic },
+  { id: "admin-cost", label: "전체 비용", Icon: FileText },
 ];
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -79,7 +85,12 @@ function Shell() {
   }, [dark]);
 
   const isAdmin = user?.role === "admin";
-  const tabs = TABS.filter((tab) => !tab.adminOnly || isAdmin);
+  const tabs = isAdmin ? ADMIN_TABS : MEMBER_TABS;
+  // A role transition must never leave an admin on a member-only view.
+  useEffect(() => {
+    if (isAdmin && !String(view).startsWith("admin-")) setView("admin-users");
+    if (!isAdmin && String(view).startsWith("admin-")) setView("research");
+  }, [isAdmin, view]);
   const initials = (loginId || "?").slice(0, 2).toUpperCase();
   // The welcome popup is the first-time guide; later opens via "?" show the plain manual.
   const [welcomeOpen, setWelcomeOpen] = useState(welcome);
@@ -136,11 +147,12 @@ function Shell() {
       </header>
 
       <nav className="tabs" aria-label="주요 기능">
-        {tabs.map(({ id, label, Icon }) => (
+        {tabs.map(({ id, label, Icon, ariaLabel }) => (
           <button
             key={id}
             type="button"
             className={view === id ? "tab active" : "tab"}
+            aria-label={ariaLabel}
             aria-current={view === id ? "page" : undefined}
             onClick={() => setView(id)}
           >
@@ -166,7 +178,10 @@ function Shell() {
         )}
         {view === "voice" && <VoiceBoxView />}
         {view === "profile" && <ProfileView />}
-        {view === "admin" && isAdmin && <AdminView />}
+        {view === "admin-users" && isAdmin && <AdminView mode="users" />}
+        {view === "admin-gemini" && isAdmin && <AdminView mode="gemini" />}
+        {view === "admin-voc" && isAdmin && <VoiceBoxView />}
+        {view === "admin-cost" && isAdmin && <AdminView mode="cost" />}
       </main>
 
       <SiteFooter />

@@ -5,7 +5,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CircleAlert, Copy } from "lucide-react";
 
-import { ApiRequestError, postJson } from "../api";
+import {
+  ApiRequestError,
+  disableGeminiKey,
+  getAdminCostSummary,
+  getGeminiKeyStatus,
+  postJson,
+  registerGeminiKey,
+  rotateGeminiKey,
+} from "../api";
+import type { AdminCostRow, AdminCostSummary, GeminiKeyStatus } from "../api";
 import { formatKst, formatKstDate } from "../format";
 
 type UserStatus = "pending" | "active" | "disabled";
@@ -156,8 +165,132 @@ function SectionError({ message }: { message: string }) {
   );
 }
 
-export function AdminView() {
-  // Users
+function currentKstMonth(): string {
+  return new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 7);
+}
+
+function formatCount(value: number | undefined): string {
+  return (value ?? 0).toLocaleString("ko-KR");
+}
+
+function formatUsd(value: number | null | undefined, currency = "USD"): string {
+  if (value == null) return "가격 미등록";
+  return new Intl.NumberFormat("ko-KR", { style: "currency", currency }).format(value);
+}
+
+function roleLabel(role: string): string {
+  return role === "admin" ? "관리자" : role === "member" ? "회원" : role;
+}
+
+function CostRows({ rows }: { rows: AdminCostRow[] }) {
+  return (
+    <ul className="meta cost-row-list">
+      {rows.map((row) => (
+        <li key={`${row.provider}:${row.modelId}`}>
+          {row.provider}/{row.modelId}: {formatCount(row.calls)}회 · {formatUsd(row.estimatedUsd, row.currency)}
+          {row.pricingStatus !== "registered" && " · 가격 미등록"}
+          {row.failedCalls > 0 && ` · 실패 ${formatCount(row.failedCalls)}회`}
+          {row.cacheHits > 0 && ` · 캐시 ${formatCount(row.cacheHits)}회`}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function CostSummaryView() {
+  const [month, setMonth] = useState(currentKstMonth);
+  const [summary, setSummary] = useState<AdminCostSummary | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const request = useRef(0);
+
+  const load = useCallback(async (selectedMonth: string) => {
+    const id = ++request.current;
+    setLoading(true);
+    setError(null);
+    try {
+      const result = await getAdminCostSummary(selectedMonth);
+      if (id === request.current) setSummary(result);
+    } catch (err) {
+      if (id === request.current) {
+        setSummary(null);
+        setError(errorMessage(err));
+      }
+    } finally {
+      if (id === request.current) setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load(month);
+  }, [load, month]);
+
+  return (
+    <section>
+      <h2 className="page-title">전체 비용</h2>
+      <p className="page-lead">선택한 월의 사용자별 모델 사용량과 비용만 표시합니다.</p>
+      <section className="card" aria-labelledby="admin-cost-title">
+        <h3 className="section-title" id="admin-cost-title">월별 비용 집계</h3>
+        <label className="field" htmlFor="admin-cost-month">조회 월</label>
+        <input
+          id="admin-cost-month"
+          type="month"
+          value={month}
+          onChange={(event) => setMonth(event.target.value)}
+          disabled={loading}
+        />
+        {loading && <p className="meta" role="status">비용을 불러오는 중...</p>}
+        {error && <SectionError message={error} />}
+        {!loading && !error && summary?.empty && (
+          <p className="meta">선택한 월의 사용량이 없습니다.</p>
+        )}
+        {!loading && !error && summary && (
+          <div className="stack">
+            <div className="table-wrap">
+              <table>
+                <caption className="sr-only">사용자별 비용</caption>
+                <thead><tr><th>아이디</th><th>역할</th><th>호출</th><th>입력 토큰</th><th>출력 토큰</th><th>예상 비용</th><th>가격 미등록</th></tr></thead>
+                <tbody>
+                  {summary.users.map((user) => (
+                    <tr key={user.userId}>
+                      <td>{user.loginId}</td>
+                      <td>{roleLabel(user.role)}</td>
+                      <td>{formatCount(user.totals.calls)}</td>
+                      <td>{formatCount(user.totals.inputTokens)}</td>
+                      <td>{formatCount(user.totals.outputTokens)}</td>
+                      <td>{formatUsd(user.totals.pricedTotalUsd, summary.currency)}</td>
+                      <td>{user.unpricedUsage.length > 0 ? <CostRows rows={user.unpricedUsage} /> : "없음"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {summary.users.every((user) => user.empty) && <p className="meta">사용자별 사용량이 없습니다.</p>}
+            <section aria-labelledby="admin-cost-total-title">
+              <h4 className="section-title" id="admin-cost-total-title">전체 합계</h4>
+              <p className="meta">
+                호출 {formatCount(summary.totals.calls)}회 · 입력 {formatCount(summary.totals.inputTokens)} · 출력 {formatCount(summary.totals.outputTokens)} · 예상 비용 {formatUsd(summary.totals.pricedTotalUsd, summary.currency)} · 실패 {formatCount(summary.totals.failedCalls)}회 · 캐시 {formatCount(summary.totals.cacheHits)}회
+              </p>
+            </section>
+            {summary.unpricedTotals.rows.length > 0 && (
+              <section aria-labelledby="admin-cost-unpriced-title">
+                <h4 className="section-title" id="admin-cost-unpriced-title">가격 미등록 목록</h4>
+                <CostRows rows={summary.unpricedTotals.rows} />
+              </section>
+            )}
+          </div>
+        )}
+      </section>
+    </section>
+  );
+}
+
+export function AdminView({ mode = "users" }: { mode?: "users" | "gemini" | "cost" }) {
+  const [geminiStatus, setGeminiStatus] = useState<GeminiKeyStatus | null>(null);
+  const [geminiLoading, setGeminiLoading] = useState(mode === "gemini");
+  const [geminiError, setGeminiError] = useState<string | null>(null);
+  const [geminiMessage, setGeminiMessage] = useState<string | null>(null);
+  const [keyActionBusy, setKeyActionBusy] = useState(false);
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [usersLoading, setUsersLoading] = useState(true);
   const [usersError, setUsersError] = useState<string | null>(null);
@@ -180,6 +313,54 @@ export function AdminView() {
   const [grantBusy, setGrantBusy] = useState<ReadonlySet<string>>(new Set());
   const [grantErrors, setGrantErrors] = useState<Record<string, string>>({});
   const [expiryDays, setExpiryDays] = useState<Record<string, ExpiryDays>>({});
+
+  const keyInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (mode !== "gemini") return;
+    let alive = true;
+    void getGeminiKeyStatus().then((status) => {
+      if (alive) setGeminiStatus(status);
+    }).catch((err) => {
+      if (alive) setGeminiError(errorMessage(err));
+    }).finally(() => {
+      if (alive) setGeminiLoading(false);
+    });
+    return () => { alive = false; };
+  }, [mode]);
+
+  async function saveGeminiKey(action: "register" | "rotate") {
+    const value = keyInput.current?.value ?? "";
+    if (!value.trim() || keyActionBusy) return;
+    setKeyActionBusy(true);
+    setGeminiError(null);
+    setGeminiMessage(null);
+    try {
+      const status = action === "register" ? await registerGeminiKey(value) : await rotateGeminiKey(value);
+      setGeminiStatus(status);
+      setGeminiMessage("Gemini key 메타데이터를 저장했습니다.");
+    } catch (err) {
+      setGeminiError(errorMessage(err));
+    } finally {
+      if (keyInput.current) keyInput.current.value = "";
+      setKeyActionBusy(false);
+    }
+  }
+
+  async function disableKey() {
+    if (keyActionBusy) return;
+    setKeyActionBusy(true);
+    setGeminiError(null);
+    setGeminiMessage(null);
+    try {
+      setGeminiStatus(await disableGeminiKey());
+      setGeminiMessage("Gemini key를 비활성화했습니다.");
+    } catch (err) {
+      setGeminiError(errorMessage(err));
+    } finally {
+      setKeyActionBusy(false);
+    }
+  }
 
   // A response that arrives after a newer request started is discarded.
   const usersRequest = useRef(0);
@@ -216,9 +397,10 @@ export function AdminView() {
   }, []);
 
   useEffect(() => {
+    if (mode !== "users") return;
     void loadUsers();
     void loadGrants();
-  }, [loadUsers, loadGrants]);
+  }, [mode, loadUsers, loadGrants]);
 
   function openUserConfirm(userId: string, action: UserAction) {
     setConfirmingGrant(null);
@@ -338,6 +520,42 @@ export function AdminView() {
   const pendingUsers = users.filter((u) => u.status === "pending");
   const requestedGrants = grants.filter((g) => g.status === "requested");
   const issuedGrants = grants.filter((g) => g.status !== "requested");
+
+  if (mode === "gemini") {
+    return (
+      <section>
+        <h2 className="page-title">Gemini key</h2>
+        <p className="page-lead">서버에 보관된 Gemini key의 상태만 관리합니다. key 평문은 화면이나 브라우저 저장소에 표시하지 않습니다.</p>
+        <div className="stack">
+          <section className="card" aria-labelledby="gemini-key-title">
+            <h3 className="section-title" id="gemini-key-title">Gemini key 상태</h3>
+            {geminiLoading && <p className="meta" role="status">상태를 불러오는 중...</p>}
+            {geminiError && <SectionError message={geminiError} />}
+            {geminiStatus && !geminiLoading && (
+              <p className="meta" role="status">
+                {geminiStatus.configured ? `상태: ${geminiStatus.status}` : "등록된 Gemini key가 없습니다."}
+                {geminiStatus.keyFingerprint ? ` · fingerprint ${geminiStatus.keyFingerprint}` : ""}
+              </p>
+            )}
+            <label className="field">
+              새 Gemini key
+              <input ref={keyInput} type="password" autoComplete="new-password" aria-label="새 Gemini key" disabled={keyActionBusy} />
+            </label>
+            <p className="field-hint">입력한 key는 버튼을 누르는 즉시 API로 전송하고 입력란에서 삭제합니다.</p>
+            <div className="user-row-actions">
+              <button type="button" className="btn-sm btn-primary" disabled={keyActionBusy} onClick={() => void saveGeminiKey(geminiStatus?.configured ? "rotate" : "register")}>등록/교체</button>
+              <button type="button" className="btn-sm" disabled={keyActionBusy || !geminiStatus?.configured} onClick={() => void disableKey()}>비활성화</button>
+            </div>
+            {geminiMessage && <p className="meta" role="status">{geminiMessage}</p>}
+          </section>
+        </div>
+      </section>
+    );
+  }
+
+  if (mode === "cost") {
+    return <CostSummaryView />;
+  }
 
   return (
     <section>

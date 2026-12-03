@@ -33,7 +33,24 @@ VOC_ACTIONS = frozenset(
 )
 RESEARCH_ACTIONS = frozenset({"run-research", "get-research-run", "list-research-runs"})
 ACTIVITY_ACTIONS = frozenset({"get-activity"})
-NEW_ACTIONS = VOC_ACTIONS | RESEARCH_ACTIONS | ACTIVITY_ACTIONS
+GEMINI_KEY_ACTIONS = frozenset(
+    {
+        "admin-gemini-key-status",
+        "admin-gemini-key-register",
+        "admin-gemini-key-rotate",
+        "admin-gemini-key-disable",
+    }
+)
+# Reserved administrator contracts are declared before their implementations so
+# authorization cannot be accidentally opened when the later handlers land.
+ADMIN_USAGE_ACTIONS = frozenset({"admin-cost-summary"})
+NEW_ACTIONS = (
+    VOC_ACTIONS
+    | RESEARCH_ACTIONS
+    | ACTIVITY_ACTIONS
+    | GEMINI_KEY_ACTIONS
+    | ADMIN_USAGE_ACTIONS
+)
 
 # These are the identity fields accepted by older clients or future payloads.
 # They are documented as ignored, rather than copied into a user-owned model.
@@ -145,7 +162,16 @@ class VocListResponse(TypedDict, total=False):
     nextCursor: str | None
 
 
+class ResearchRequest(TypedDict, total=False):
+    """Input contract before provider/source persistence is selected."""
+
+    keyword: str
+    links: list
+    contractType: str
+
+
 class ResearchResponse(TypedDict, total=False):
+    contractType: str
     runId: str
     status: str
     summary: dict

@@ -11,7 +11,7 @@ from typing import Any
 
 import s3store
 import user_scope
-from contracts.research import source_url, validate_run, validate_source, validate_summary
+from contracts.research import source_url, validate_info_source, validate_run, validate_source, validate_summary
 from errors import MablopError
 
 SOURCE_PREFIX = "metadata/info-sources/"
@@ -46,7 +46,7 @@ def save_info_source(source: dict[str, Any]) -> dict[str, Any]:
     record = deepcopy(source)
     if record.get("normalizedUrl") is None and record.get("url") is not None:
         record["normalizedUrl"] = source_url(record["url"])
-    validate_source(record)
+    validate_info_source(record)
     record["v"] = int(record.get("v", 1))
     record["ownerId"] = user_scope.current_user_id()
     record.setdefault("collectedAt", None)
@@ -188,6 +188,31 @@ def get_cache(cache_key: str) -> dict[str, Any] | None:
     if not isinstance(record, dict) or record.get("ownerId") != user_scope.current_user_id():
         return None
     return record
+
+def save_research_bundle(
+    sources: list[dict[str, Any]],
+    summary: dict[str, Any],
+    run: dict[str, Any],
+) -> dict[str, Any]:
+    """Persist a research result in source → summary → run order.
+
+    The acting user is captured independently by each persistence boundary, and
+    the run/summary identifiers are checked before any record is written.
+    """
+    if not isinstance(sources, list) or not isinstance(summary, dict) or not isinstance(run, dict):
+        raise MablopError("validation_error", "research bundle is invalid")
+    run_id = run.get("runId")
+    summary_run_id = summary.get("runId")
+    if summary_run_id is not None and summary_run_id != run_id:
+        raise MablopError("validation_error", "summary run owner is invalid")
+    for source in sources:
+        if source.get("runId") is not None and source.get("runId") != run_id:
+            raise MablopError("validation_error", "source run owner is invalid")
+    saved_sources = [save_info_source(source) for source in sources]
+    saved_summary = save_research_summary(summary)
+    saved_run = save_research_run(run)
+    return {"sources": saved_sources, "summary": saved_summary, "run": saved_run}
+
 
 # Naming aliases used by pipeline callers.
 put_info_source = save_info_source

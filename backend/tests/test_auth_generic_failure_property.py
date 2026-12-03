@@ -30,6 +30,9 @@ _LOG_KEYS = {"event", "outcome", "userId"}
 _USER_ID_RE = re.compile(r"^u_[0-9a-f]{16}$")
 
 AUTH_ACTIONS = sorted(handler.AUTH_SCOPE_ACTIONS)
+# The property runs with an admin token; member workspace actions return 403 for admins
+# before dispatch, so only actions an admin may reach are sampled here.
+ADMIN_REACHABLE_AUTH_ACTIONS = sorted(set(handler.AUTH_SCOPE_ACTIONS) - access_controller.ADMIN_BLOCKED_ACTIONS)
 
 
 class _CustomError(Exception):
@@ -180,7 +183,7 @@ def _assert_generic(resp, captured, exc):
 
 
 @_SETTINGS
-@given(action=st.sampled_from(AUTH_ACTIONS), exc=_exceptions)
+@given(action=st.sampled_from(ADMIN_REACHABLE_AUTH_ACTIONS), exc=_exceptions)
 def test_exception_in_auth_action_returns_generic_500(env, capsys, admin_token, action, exc):
     """Validates: Requirements 6.6"""
 

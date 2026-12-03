@@ -93,4 +93,59 @@ def test_keyword_material_summary_uses_keyword_prompt_and_demotes_unknown_source
     assert "title: 제목" in captured["prompt"] and "description: 설명" in captured["prompt"]
     assert summary["sections"] == [{"heading": "H", "points": [{"text": "ok", "sourceIds": ["src_a"]}]}]
     assert summary["unverified"] == [{"text": "bad"}]
-    assert summary["partial"] is False and summary["sourceIds"] == ["src_a"]
+    assert summary["partial"] is True and summary["sourceIds"] == ["src_a"]
+
+
+def test_material_parser_accepts_json_fence_and_surrounding_explanation():
+    raw = '결과를 정리했습니다.\n```json\n{"overview":"개요","sections":[],"titleIdeas":["제목"],"keywords":["키워드"]}\n```\n'
+    parsed = research.parse_material_output(raw, ["src_1"])
+    assert parsed["overview"] == "개요"
+    assert parsed["titleIdeas"] == ["제목"]
+
+
+def test_material_parser_preserves_legacy_facts_and_demotes_invalid_source_ids():
+    raw = json.dumps({
+        "facts": [{"text": "legacy fact", "sourceIds": ["src_1"]}],
+        "generatedInterpretation": [{"text": "해석"}],
+        "unverified": [{"text": "기존 미검증"}],
+        "sections": [{"heading": "자료", "points": [
+            {"text": "확인된 point", "sourceIds": ["src_1"]},
+            {"text": "확인할 수 없는 point", "sourceIds": ["missing"]},
+        ]}],
+    }, ensure_ascii=False)
+    parsed = research.parse_material_output(raw, ["src_1"])
+    assert {"text": "legacy fact", "sourceIds": ["src_1"]} in parsed["facts"]
+    assert {"text": "확인된 point", "sourceIds": ["src_1"]} in parsed["facts"]
+    assert {"text": "legacy fact"} not in parsed["unverified"]
+    assert {"text": "확인할 수 없는 point"} in parsed["unverified"]
+    assert parsed["generatedInterpretation"] == [{"text": "해석"}]
+
+
+def test_malformed_material_json_returns_no_partial_fact():
+    assert research.parse_material_output('{"overview":"닫히지 않음"', ["src_1"]) is None
+
+
+def test_keyword_summary_reports_schema_and_source_reference_controls():
+    seen = {}
+    ev = research.CostBudgetEvaluator()
+
+    def generate(prompt, tokens):
+        seen["prompt"] = prompt
+        return json.dumps({
+            "overview": "부분 개요",
+            "sections": [{"heading": "H", "points": [
+                {"text": "검증됨", "sourceIds": ["src_1"]},
+                {"text": "미검증", "sourceIds": ["missing"]},
+            ]}],
+            "titleIdeas": [], "keywords": [],
+        })
+
+    summary, info = research.summarize_sources(
+        [{"sourceId": "src_1", "status": "succeeded", "excerpt": "본문"}],
+        generate, keyword="키워드", summary_schema="keyword-material-v1", evaluator=ev,
+    )
+    assert info["summarySchema"] == "keyword-material-v1"
+    assert "summary_source_reference_invalid" in info["controls"]
+    assert summary["partial"] is True
+    assert {"text": "미검증"} in summary["unverified"]
+    assert "키워드라는 키워드" in seen["prompt"]

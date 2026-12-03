@@ -193,9 +193,13 @@ def test_admin_can_filter_and_change_status_but_member_gets_403(
     )
     assert [item["vocId"] for item in _json(confirmed)["records"]] == [created["vocId"]]
 
-    activity = handler_module.handler(_event("get-activity", admin_token))
-    assert activity["statusCode"] == 200
-    events = _json(activity)["events"]
+    # Admins cannot call the member get-activity action; read the admin's own event log directly.
+    _assert_error(handler_module.handler(_event("get-activity", admin_token)), 403, "forbidden")
+    import activity_store
+    import user_scope
+
+    with user_scope.bind(admin["userId"]):
+        events = activity_store.get_activity({})["events"]
     status_events = [event for event in events if event["type"] == "voc-status-changed"]
     assert status_events
     assert status_events[-1]["actorUserId"] == admin["userId"]

@@ -507,3 +507,33 @@ def test_lookup_cache_and_usage_merge_keep_existing_fields():
     usage = research.merge_research_usage({"requests": 3, "custom": 7}, cache_hit=True)
     assert usage["custom"] == 7 and usage["requests"] == 3 and usage["cacheHits"] == 1 and usage["cacheMisses"] == 0
     assert research.source_fingerprint(" a  b ") == research.source_fingerprint("a b")
+
+
+def test_normalize_info_source_records_provider_provenance():
+    source = research.normalize_info_source(
+        {"title": "자료", "url": "https://Example.com/article", "excerpt": "내용"},
+        "brave", "제주 여행", "run_" + "a" * 16,
+        execution_order=2, fallback=True, cache_hit=True,
+        model="brave-web", endpoint="https://search.example",
+    )
+    assert source["sourceId"].startswith("src_")
+    assert source["sourceType"] == "web-search"
+    assert source["normalizedUrl"] == "https://example.com/article"
+    assert source["provenance"] == {
+        "provider": "brave", "query": "제주 여행", "executionOrder": 2,
+        "fallback": True, "cacheHit": True, "model": "brave-web",
+        "endpoint": "https://search.example", "url": "https://Example.com/article",
+        "title": "자료",
+    }
+
+
+def test_normalize_info_source_preserves_failed_provider_attempt():
+    source = research.normalize_info_source(
+        {"status": "failed", "errorCode": "providerQuotaExceeded",
+         "errorMessage": "quota", "retryable": False},
+        "serpapi", "q", "run_" + "b" * 16,
+    )
+    assert source["status"] == "failed"
+    assert source["errorCode"] == "providerQuotaExceeded"
+    assert source["retryable"] is False
+    assert source["provenance"]["provider"] == "serpapi"

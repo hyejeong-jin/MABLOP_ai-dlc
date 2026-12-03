@@ -97,3 +97,16 @@ def test_get_usage_through_handler_needs_login_but_no_grant(s3_bucket, signing_s
     assert ok["statusCode"] == 200 and json.loads(ok["body"])["models"] == []
     anon = handler.handler({"headers": {}, "body": json.dumps({"action": "get-usage"})})
     assert anon["statusCode"] == 401
+
+
+def test_provider_ledger_separates_cache_failures_and_unregistered_price(s3_bucket, monkeypatch):
+    monkeypatch.setattr(usage_meter.time, "time", lambda: NOW)
+    usage_meter.record_provider_call("gemini", "gemini-free", input_tokens=40, output_tokens=10, failed=True)
+    usage_meter.record_provider_call("gemini", "gemini-free", cache_hit=True)
+    found = s3store.read_json_optional(f"users/{ACTING_USER_ID}/metadata/usage-2026-10.json")
+    row = found[0]["usageLedger"]["gemini:gemini-free"]
+    assert row["calls"] == 1 and row["cacheHits"] == 1 and row["failedCalls"] == 1
+    assert row["inputTokens"] == 40 and row["outputTokens"] == 10
+    assert row["pricingStatus"] == "unregistered" and row["estimatedUsd"] is None
+    out = usage_meter.get_usage({}, None, now=NOW)
+    assert out["pricedTotalUsd"] >= 0 and any(r["modelId"] == "gemini-free" for r in out["unpricedUsage"])

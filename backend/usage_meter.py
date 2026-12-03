@@ -13,6 +13,49 @@ import auth_messages
 import s3store
 from errors import MablopError
 
+LEDGER_FIELD = "usageLedger"
+CURRENCY = "USD"
+
+
+def _pricing(provider: str, model_id: str, input_tokens: int, output_tokens: int):
+    """Price one call at record time; historical rows are never repriced."""
+    price = _price_for(model_id)
+    if price is None:
+        return "unregistered", None, f"No registered price for {provider}/{model_id}"
+    amount = (input_tokens * price["input"] + output_tokens * price["output"]) / 1_000_000
+    return "registered", round(amount, 6), None
+
+
+def _ledger_update(doc, provider: str, model_id: str, *, input_tokens=0, output_tokens=0,
+                   cache_hit=False, failed=False, calls=1, estimated_usd=None):
+    """Update the append-only provider/model aggregate without sensitive payloads."""
+    ledger = dict(doc.get(LEDGER_FIELD) or {})
+    key = f"{provider}:{model_id}"
+    existing = dict(ledger.get(key) or {})
+    status, calculated, note = _pricing(provider, model_id, int(input_tokens or 0), int(output_tokens or 0))
+    if existing:
+        # Keep the status and estimate recorded by the original call. A later
+        # price-registry change must not rewrite the historical ledger.
+        status = existing.get("pricingStatus") or status
+        note = existing.get("pricingNote")
+    entry = {
+        "provider": provider, "modelId": model_id,
+        "calls": int(existing.get("calls", 0)) + (0 if cache_hit else int(calls or 0)),
+        "inputTokens": int(existing.get("inputTokens", 0)) + (0 if cache_hit else int(input_tokens or 0)),
+        "outputTokens": int(existing.get("outputTokens", 0)) + (0 if cache_hit else int(output_tokens or 0)),
+        "cacheHits": int(existing.get("cacheHits", 0)) + (1 if cache_hit else 0),
+        "failedCalls": int(existing.get("failedCalls", 0)) + (1 if failed else 0),
+        "pricingStatus": status,
+        "estimatedUsd": (existing.get("estimatedUsd") if existing and status == "registered" else (calculated if status == "registered" else None)),
+        "currency": CURRENCY,
+        "pricingNote": note,
+    }
+    if status == "registered" and not cache_hit and calculated is not None:
+        entry["estimatedUsd"] = round(float(existing.get("estimatedUsd") or 0) + calculated, 6)
+    ledger[key] = entry
+    doc[LEDGER_FIELD] = ledger
+    return doc
+
 KST = datetime.timezone(datetime.timedelta(hours=9))
 
 # USD per 1,000,000 tokens (Bedrock on-demand list prices; an estimate, not an invoice).
@@ -63,6 +106,7 @@ def record(model_id: str, out, now=None) -> None:
             entry["inputTokens"] = int(entry.get("inputTokens", 0)) + tokens_in
             entry["outputTokens"] = int(entry.get("outputTokens", 0)) + tokens_out
             models[model_id] = entry
+            _ledger_update(doc, "bedrock", model_id, input_tokens=tokens_in, output_tokens=tokens_out)
             doc["v"] = 1
             doc["month"] = month
             doc["models"] = models
@@ -78,10 +122,10 @@ def record(model_id: str, out, now=None) -> None:
         return
 
 
-RESEARCH_FIELDS = ("runs", "cacheHits", "cacheMisses", "requests", "inputChars", "outputTokens", "searchCalls")
+RESEARCH_FIELDS = ("runs", "cacheHits", "cacheMisses", "requests", "inputChars", "outputTokens", "searchCalls", "estimatedUsd", "failedCalls")
 
 
-def record_research(usage, cache_hit: bool, now=None) -> None:
+def record_research(usage, cache_hit: bool, now=None, *, provider: str | None = None, model: str | None = None, failed: bool = False) -> None:
     """Add one research run (or cache hit) to the month's ``research`` block.
 
     The existing ``models``/``activity`` fields are left untouched. Swallows every error.
@@ -92,12 +136,27 @@ def record_research(usage, cache_hit: bool, now=None) -> None:
 
         def mutate(doc):
             doc = dict(doc) if isinstance(doc, dict) else {}
-            research = {name: int((doc.get("research") or {}).get(name, 0)) for name in RESEARCH_FIELDS}
+            research = {name: (float((doc.get("research") or {}).get(name, 0)) if name == "estimatedUsd" else int((doc.get("research") or {}).get(name, 0))) for name in RESEARCH_FIELDS}
             research["runs"] += 1
             research["cacheHits" if cache_hit else "cacheMisses"] += 1
+            research["failedCalls"] += 1 if failed else 0
             if not cache_hit:
                 for name in ("requests", "inputChars", "outputTokens", "searchCalls"):
                     research[name] += int(usage.get(name) or 0)
+                research["estimatedUsd"] += float(usage.get("estimatedUsd") or 0)
+            if provider:
+                by_provider = dict(doc.get("researchByProvider") or {})
+                key = f"{provider}:{model or 'unknown'}"
+                entry = dict(by_provider.get(key) or {"provider": provider, "modelId": model, "calls": 0, "cacheHits": 0, "failedCalls": 0, "estimatedUsd": 0.0})
+                entry["cacheHits"] += 1 if cache_hit else 0
+                entry["calls"] += 0 if cache_hit else 1
+                entry["failedCalls"] += 1 if failed else 0
+                entry["estimatedUsd"] += 0.0 if cache_hit else float(usage.get("estimatedUsd") or 0)
+                by_provider[key] = entry
+                doc["researchByProvider"] = by_provider
+                _ledger_update(doc, provider, model or "unknown", input_tokens=0,
+                               output_tokens=int(usage.get("outputTokens") or 0),
+                               cache_hit=cache_hit, failed=failed)
             doc.setdefault("v", 1)
             doc.setdefault("month", month)
             doc.setdefault("models", {})
@@ -265,17 +324,72 @@ def get_usage(body, ctx, now=None) -> dict:
                 "priced": price is not None,
             }
         )
+    import admin_usage
+    aggregate = admin_usage.aggregate_usage(stored)
     return {
         "month": month,
         "totalUsd": round(total, 6),
+        "pricedTotalUsd": aggregate["pricedTotalUsd"],
+        "unpricedUsage": aggregate["unpricedUsage"],
         "totalTokens": total_tokens,
         "resetAt": _reset_at(now_s),
         "models": rows,
         "activity": _activity(now_s),
-        "research": {name: int((stored.get("research") or {}).get(name, 0)) for name in RESEARCH_FIELDS},
+        "research": {name: (float((stored.get("research") or {}).get(name, 0)) if name == "estimatedUsd" else int((stored.get("research") or {}).get(name, 0))) for name in RESEARCH_FIELDS},
         "liteDrafts": {"used": _lite_used(stored), "limit": lite_limit()},
+        "providerUsage": aggregate["rows"],
         "pricing": [
             {"label": p["label"], "inputPerMillion": p["input"], "outputPerMillion": p["output"]}
             for p in PRICES
         ],
     }
+
+
+DRAFT_USAGE_FIELDS = ("calls", "inputTokens", "outputTokens", "cacheHits", "failedCalls")
+
+
+def record_provider_call(provider: str, model: str, *, input_tokens: int = 0,
+                         output_tokens: int = 0, cache_hit: bool = False,
+                         failed: bool = False, estimated_usd: float | None = None,
+                         now=None) -> None:
+    """Record provider/model usage without storing prompt or response text."""
+    try:
+        month = _month(time.time() if now is None else now)
+        key = f"{provider}:{model}"
+        def mutate(doc):
+            doc = dict(doc) if isinstance(doc, dict) else {}
+            rows = dict(doc.get("draftsByProvider") or {})
+            row = dict(rows.get(key) or {"provider": provider, "modelId": model,
+                                         "calls": 0, "inputTokens": 0, "outputTokens": 0,
+                                         "cacheHits": 0, "failedCalls": 0,
+                                         "estimatedUsd": None, "pricingStatus": "unregistered"})
+            row["calls"] += 0 if cache_hit else 1
+            row["inputTokens"] += 0 if cache_hit else int(input_tokens or 0)
+            row["outputTokens"] += 0 if cache_hit else int(output_tokens or 0)
+            row["cacheHits"] += 1 if cache_hit else 0
+            row["failedCalls"] += 1 if failed else 0
+            rows[key] = row
+            doc["draftsByProvider"] = rows
+            _ledger_update(doc, provider, model, input_tokens=input_tokens,
+                           output_tokens=output_tokens, cache_hit=cache_hit, failed=failed)
+            doc.setdefault("v", 1); doc.setdefault("month", month); doc.setdefault("models", {})
+            return doc
+        s3store.update_json(_key(month), mutate, default=_empty_month_doc(month))
+    except Exception as err:  # metering must never break a draft or provider call
+        print(f'{{"event": "usage-record-provider", "outcome": "error:{type(err).__name__}"}}')
+
+
+
+def provider_budget_available(provider: str, model: str, now=None) -> bool:
+    """Check the server-side per-user provider call budget without reading prompt data."""
+    if provider != "gemini":
+        return True
+    try:
+        limit = int(os.environ.get("MABLOP_GEMINI_MONTHLY_LIMIT", "20"))
+        month = _month(time.time() if now is None else now)
+        found = s3store.read_json_optional(_key(month))
+        doc = found[0] if found and isinstance(found[0], dict) else {}
+        row = (doc.get("draftsByProvider") or {}).get(f"{provider}:{model}") or {}
+        return int(row.get("calls", 0)) < max(0, limit)
+    except Exception:
+        return True

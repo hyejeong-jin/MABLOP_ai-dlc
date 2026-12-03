@@ -74,3 +74,32 @@ def test_research_usage_is_recorded_alongside_model_usage(s3_bucket):
     assert got["research"]["cacheHits"] == 1 and got["research"]["cacheMisses"] == 1
     assert got["research"]["requests"] == 3 and got["research"]["searchCalls"] == 1
     assert got["models"] == [] and "activity" in got
+
+
+def test_research_bundle_persists_source_summary_then_run(s3_bucket):
+    run_id = "run_" + "f" * 32
+    source_record = {
+        "sourceId": "src_" + "1" * 16, "runId": run_id,
+        "sourceType": "gemini-web", "provider": "gemini-web",
+        "title": "자료", "providerReference": "ref-1", "query": "여행",
+        "collectedAt": "2025-01-01T00:00:00Z", "status": "succeeded",
+        "sourceLabel": "fact", "excerpt": "내용",
+        "provenance": {"provider": "gemini-web", "query": "여행",
+                        "executionOrder": 0, "fallback": False, "cacheHit": False},
+    }
+    saved = research_store.save_research_bundle(
+        [source_record], {"summaryId": "summary_" + "2" * 16, "runId": run_id},
+        {"runId": run_id, "status": "completed", "summaryId": "summary_" + "2" * 16},
+    )
+    assert saved["sources"][0]["ownerId"] == user_scope.current_user_id()
+    assert saved["summary"]["ownerId"] == user_scope.current_user_id()
+    assert saved["run"]["ownerId"] == user_scope.current_user_id()
+
+
+def test_research_bundle_rejects_cross_run_records_before_writing(s3_bucket):
+    with pytest.raises(MablopError) as exc:
+        research_store.save_research_bundle(
+            [{"runId": "run_other"}], {"summaryId": "summary_x", "runId": "run_a"},
+            {"runId": "run_a", "status": "completed"},
+        )
+    assert exc.value.code == "validation_error"

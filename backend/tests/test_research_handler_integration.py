@@ -56,7 +56,13 @@ def calls(h, monkeypatch):
 
     def fake_generate(prompt, model, max_tokens=0, **_kw):
         record["bedrock"].append(prompt)
-        return SUMMARY_JSON
+        source_id = __import__("re").search(r"source (src_[0-9a-f]+)", prompt)
+        cited = source_id.group(1) if source_id else "src_01"
+        return json.dumps({
+            "overview": "사실 요약",
+            "sections": [{"heading": "자료", "points": [{"text": "사실 문장", "sourceIds": [cited]}]}],
+            "titleIdeas": [], "keywords": [],
+        }, ensure_ascii=False)
 
     monkeypatch.setattr(h, "_research_fetch", fake_fetch)
     monkeypatch.setattr(h.research, "default_search_provider", lambda: None)
@@ -308,7 +314,10 @@ def test_zero_links_are_allowed_with_keyword_only(h, calls, create_user, make_se
     body = _body(response)
     assert body["keyword"] == KEYWORD
     assert "search_provider_unavailable" in body["controls"]  # no Brave key: search skipped
-    assert body["sources"] == [] and calls["bedrock"] == []
+    assert any(
+        source["sourceType"] == "google-ai-overview" and source["status"] in {"failed", "skipped"}
+        for source in body["sources"]
+    ) and calls["bedrock"] == []
 
 
 def test_naver_link_is_rejected_with_guidance(h, calls, create_user, make_session_token):
@@ -348,7 +357,7 @@ def test_brave_results_become_sources_and_sectioned_summary(h, calls, create_use
     body = _body(response)
 
     assert queries == [KEYWORD]
-    assert body["status"] == "completed" and body["keyword"] == KEYWORD
+    assert body["status"] == "partial" and body["keyword"] == KEYWORD
     web = [s for s in body["sources"] if s["sourceType"] == "web-search"]
     assert [s["url"] for s in web] == ["https://snap.example/1", "https://bouquet.example/2"]
     assert all(s["query"] == KEYWORD and s["collectedAt"] for s in web)
@@ -388,3 +397,40 @@ def test_cache_key_depends_on_keyword(h, calls, create_user, make_session_token)
     other = _body(_run(h, token, gid, keyword="부산 웨딩 스냅"))
     assert same["cacheHit"] is True and same["runId"] == first["runId"]
     assert other["cacheHit"] is False and other["runId"] != first["runId"]
+
+
+def test_malformed_keyword_summary_preserves_collected_sources_and_reason(
+    h, calls, create_user, make_session_token, monkeypatch
+):
+    import bedrock
+
+    token, gid = _member_with_grant(h, create_user, make_session_token, "member1")
+    monkeypatch.setattr(h.research, "default_search_provider", lambda: (lambda q: {
+        "results": [{"title": "자료", "url": "https://source.example/a", "description": "본문"}]
+    }))
+    monkeypatch.setattr(bedrock, "text_generate", lambda *args, **kwargs: "설명 뒤의 malformed {\"overview\":")
+    body = _body(_run(h, token, gid, links=[]))
+    assert body["status"] == "partial"
+    assert body["sources"] and body["sources"][0]["status"] == "succeeded"
+    assert "summary_parse_failed" in body["controls"]
+    assert body["summary"]["partial"] is True
+    assert body["summary"]["sourceIds"]
+
+
+def test_fenced_keyword_summary_is_saved_with_explicit_schema(
+    h, calls, create_user, make_session_token, monkeypatch
+):
+    import bedrock
+
+    token, gid = _member_with_grant(h, create_user, make_session_token, "member1")
+    monkeypatch.setattr(h.research, "default_search_provider", lambda: (lambda q: {
+        "results": [{"title": "자료", "url": "https://source.example/a", "description": "본문"}]
+    }))
+    monkeypatch.setattr(bedrock, "text_generate", lambda *args, **kwargs: (
+        '앞 설명\n```json\n{"overview":"개요","sections":[],"titleIdeas":[],"keywords":[]}\n```'
+    ))
+    body = _body(_run(h, token, gid, links=[]))
+    assert body["status"] == "partial"
+    assert any(s["sourceType"] == "google-ai-overview" and s["status"] != "succeeded" for s in body["sources"])
+    assert body["summary"]["summarySchema"] == "keyword-material-v1"
+    assert body["summary"]["overview"] == "개요"

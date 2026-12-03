@@ -210,7 +210,17 @@ test("the 관리 tab is shown to admins and hidden from members", () => {
 });
 
 test("a draftId from 초안 작성 is handed to 결과 once and then cleared", async () => {
-  seedSession("admin"); // admins need no Grant, so the form can be submitted directly
+  // Admins no longer see the member 초안 작성 tab, so a member with an approved Grant drives this flow.
+  seedSession("member");
+  const grant = {
+    id: "g1",
+    status: "approved",
+    purpose: null,
+    requestedAt: "2025-01-01T00:00:00Z",
+    decidedAt: "2025-01-02T00:00:00Z",
+    expiresAt: "2999-02-01T00:00:00Z",
+    expired: false,
+  };
   const drafts = [
     { draftId: "d-new", title: "새 글", createdAt: "2025-01-02T00:00:00.000Z" },
     { draftId: "d-old", title: "옛 글", createdAt: "2025-01-01T00:00:00.000Z" },
@@ -219,15 +229,17 @@ test("a draftId from 초안 작성 is handed to 결과 once and then cleared", a
     if (body.action === "generate-draft") return { data: { draftId: "d-new", markdown: "# 새 글" } };
     if (body.action === "list-drafts") return { data: { drafts } };
     if (body.action === "get-result") return { data: { markdown: `본문 ${String(body.id)}` } };
+    if (body.action === "grant-list-mine") return { data: { grants: [grant] } };
     return undefined;
   };
 
   render(<App />);
   openTab("초안 작성");
+  await screen.findByRole("option", { name: /^AI 서비스 토큰 사용 권한 · / });
   fireEvent.change(screen.getByLabelText("제목"), { target: { value: "새 글" } });
   fireEvent.click(screen.getByRole("button", { name: "초안 생성" }));
   expect(await screen.findByLabelText("초안 결과")).toBeInTheDocument();
-  expect(callsOf("generate-draft")[0].body.grantId).toBeUndefined();
+  expect(callsOf("generate-draft")[0].body.grantId).toBe("g1");
 
   // Entering 결과 selects the new draft and opens its body.
   openTab("결과");

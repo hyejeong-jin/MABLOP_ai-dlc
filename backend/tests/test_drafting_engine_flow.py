@@ -260,8 +260,8 @@ def _event(body, token):
     return {"headers": {"X-Mablop-Token": token}, "body": json.dumps(body)}
 
 
-def test_handler_generate_draft_end_to_end(h, env, monkeypatch, create_user, make_session_token):
-    """Admin session token: 200 + markdown; draft and Draft_Index land under the admin's prefix."""
+def test_handler_generate_draft_admin_is_blocked(h, env, monkeypatch, create_user, make_session_token):
+    """Admin session token: 403 before any Bedrock call; nothing lands under the admin's prefix."""
     admin = create_user("admin1", role="admin")["userId"]
     _seed_workspace(admin)
     _patch_bedrock(env, monkeypatch, "# 제목\n\n본문 ![img-1]")
@@ -274,13 +274,9 @@ def test_handler_generate_draft_end_to_end(h, env, monkeypatch, create_user, mak
         "imageKeys": [f"users/{admin}/images/img1.jpg"],
     }, make_session_token(admin)))
 
-    assert resp["statusCode"] == 200
-    body = json.loads(resp["body"])
-    assert "![img-1]" in body["markdown"]
-    assert body["draftId"].startswith("draft-")
-    assert body["topK"] == 2
-    assert body["draftKey"] == f"users/{admin}/generated-posts/{body['draftId']}.md"
-    assert body["draftId"] in _index_draft_ids(admin)
+    assert resp["statusCode"] == 403
+    assert json.loads(resp["body"])["error"]["code"] == "forbidden"
+    assert _index_draft_ids(admin) == []
     assert _index_draft_ids(ACTING_USER_ID) == []
 
 

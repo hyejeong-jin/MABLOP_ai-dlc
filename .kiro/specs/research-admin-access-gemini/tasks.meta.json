@@ -1,0 +1,291 @@
+{
+  "pbtResults": {},
+  "executionHistory": {
+    "1.1 **Property 1: Bug Condition** - 키워드 연구 계약 혼용과 첨부 화면 오류 재현": [
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795097000559
+      },
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795097014621
+      },
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795097188284
+      }
+    ],
+    "2.1 **Property 2: Preservation** - 기존 VOC·링크 연구·Grant·S3 격리 보존": [
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795097002674
+      },
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795097195012
+      },
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795097755889
+      }
+    ],
+    "3.1 연구 요청 계약과 저장 source type 분리": [
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795097003860
+      },
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795097764831
+      },
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795098166236
+      }
+    ],
+    "3.2 `Info_Source` validator와 provenance 모델 추가": [
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795097004937
+      },
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795098189216
+      },
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795098454838
+      }
+    ],
+    "3.3 키워드 material summary parser와 부분 결과 보존": [
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795097005475
+      },
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795098189482
+      },
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795099187901
+      }
+    ],
+    "4.1 provider adapter와 provider plan 구현": [
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795097005592
+      },
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795099208756
+      },
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795099329671
+      }
+    ],
+    "4.2 fallback·캐시·비용 상한과 Gemini 출처 정책 구현": [
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795097005803
+      },
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795099336317
+      },
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795099711321
+      }
+    ],
+    "4.3 키워드 전체 실행 통합 및 첨부 세 오류 수정": [
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795097005972
+      },
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795099732109
+      },
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795100153681
+      }
+    ],
+    "5.1 Gemini key 저장소·정책·관리자 action 구현": [
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795097006097
+      },
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795100160513
+      },
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795100451478
+      }
+    ],
+    "5.2 초안 provider 선택과 Bedrock Grant 회귀 방지": [
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795097006243
+      },
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795100458310
+      },
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795100880904
+      }
+    ],
+    "6.1 관리자·일반 사용자 action 권한 검증": [
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795097006524
+      },
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795100887557
+      },
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795101305592
+      }
+    ],
+    "6.2 관리자 탭 숨김과 일반 사용자 화면 회귀": [
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795097006674
+      },
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795101312399
+      },
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795102138651
+      }
+    ],
+    "7.1 provider/model별 비용 원장과 가격 미등록 상태 구현": [
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795097006872
+      },
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795102154783
+      },
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795102358421
+      }
+    ],
+    "7.2 관리자 월별 사용자별 비용·총합 API 구현": [
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795097007143
+      },
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795102376979
+      },
+      {
+        "executionId": "54100219-95b2-4e78-a589-a83a0ffb40c2",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1796304725192
+      },
+      {
+        "executionId": "54100219-95b2-4e78-a589-a83a0ffb40c2",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1796305469098
+      }
+    ],
+    "7.3 관리자 비용 화면 연결": [
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795097007274
+      },
+      {
+        "executionId": "54100219-95b2-4e78-a589-a83a0ffb40c2",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1796305025773
+      },
+      {
+        "executionId": "54100219-95b2-4e78-a589-a83a0ffb40c2",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1796305475978
+      }
+    ],
+    "8.1 연구·provider·초안·권한 통합 검증": [
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795097007400
+      },
+      {
+        "executionId": "54100219-95b2-4e78-a589-a83a0ffb40c2",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1796305484928
+      }
+    ],
+    "8.2 전체 property-based 회귀 검증": [
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795097007660
+      }
+    ],
+    "8.3 최종 체크포인트": [
+      {
+        "executionId": "52224847-8d53-409d-918c-0f0135c8fce3",
+        "chatSessionId": "sess_39e65fb3-517e-4cef-a981-80a19b895c1f",
+        "timestamp": 1795097007842
+      }
+    ]
+  }
+}

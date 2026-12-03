@@ -39,6 +39,7 @@ HISTORY_ACTIONS = {"list-drafts", "delete-draft", "get-usage", "get-learning-pos
 FEATURE_ACTIONS = {
     "create-voc", "list-voc", "get-voc", "update-voc", "archive-voc", "admin-list-voc",
     "admin-update-voc-status", "admin-reply", "admin-get-voc", "get-activity", "run-research", "get-research-run", "list-research-runs",
+    "admin-gemini-key-status", "admin-gemini-key-register", "admin-gemini-key-rotate", "admin-gemini-key-disable", "admin-cost-summary",
 }
 NEW_ACTIONS = ACCOUNT_ACTIONS | GRANT_ACTIONS | HISTORY_ACTIONS | FEATURE_ACTIONS
 LEGACY_ACTIONS = {
@@ -68,6 +69,11 @@ ADMIN_ONLY = {
     "admin-update-voc-status",
     "admin-reply",
     "admin-get-voc",
+    "admin-gemini-key-status",
+    "admin-gemini-key-register",
+    "admin-gemini-key-rotate",
+    "admin-gemini-key-disable",
+    "admin-cost-summary",
 }
 BEDROCK = {
     "learn-style", "analyze-images", "generate-draft", "rebuild-from-stored", "get-result",
@@ -113,14 +119,14 @@ def _body(resp):
 
 
 def test_dispatch_contains_the_eight_legacy_and_twentyone_new_actions(h):
-    assert len(NEW_ACTIONS) == 37
+    assert len(NEW_ACTIONS) == 42
     assert set(h.DISPATCH) == LEGACY_ACTIONS | NEW_ACTIONS
     assert all(callable(fn) for fn in h.DISPATCH.values())
 
 
 def test_auth_scope_actions_are_exactly_the_twentyone_new_actions(h):
     assert h.AUTH_SCOPE_ACTIONS == frozenset(NEW_ACTIONS)
-    assert len(h.AUTH_SCOPE_ACTIONS) == 37
+    assert len(h.AUTH_SCOPE_ACTIONS) == 42
     assert h.AUTH_SCOPE_ACTIONS.isdisjoint(LEGACY_ACTIONS)
 
 
@@ -128,7 +134,7 @@ def test_admin_only_and_bedrock_action_sets(h):
     import access_controller
 
     assert access_controller.ADMIN_ONLY_ACTIONS == frozenset(ADMIN_ONLY)
-    assert len(access_controller.ADMIN_ONLY_ACTIONS) == 16
+    assert len(access_controller.ADMIN_ONLY_ACTIONS) == 21
     assert access_controller.BEDROCK_ACTIONS == frozenset(BEDROCK)
     assert len(access_controller.BEDROCK_ACTIONS) == 6
     assert access_controller.ADMIN_ONLY_ACTIONS <= set(h.DISPATCH)
@@ -218,3 +224,74 @@ def test_unknown_target_user_gives_404_with_literal_message(h, create_user, make
     assert _body(resp)["error"] == {"code": "not_found", "message": NOT_FOUND_TARGET_MSG}
 
 
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        "learn-style",
+        "run-research",
+        "generate-draft",
+        "get-result",
+        "get-usage",
+        "list-drafts",
+        "create-voc",
+        "get-activity",
+    ],
+)
+def test_admin_cannot_call_member_workspace_actions_even_with_member_body_identity(
+    h, create_user, make_session_token, action
+):
+    """The verified role controls the boundary; body role/userId/tab are ignored."""
+    admin = create_user("admin-workspace", role="admin")
+    response = h.handler(
+        _event(
+            {
+                "action": action,
+                "role": "member",
+                "loginId": "member-login",
+                "userId": "u_00000000000000000000000000000000",
+                "tab": "research",
+                "keyword": "ignored",
+            },
+            make_session_token(admin["userId"]),
+        )
+    )
+    assert response["statusCode"] == 403
+    assert _body(response)["error"]["code"] == "forbidden"
+
+
+def test_admin_operations_remain_allowed_at_the_access_boundary(
+    h, create_user, make_session_token
+):
+    """VOC reply and Grant administration stay available to verified admins."""
+    admin = create_user("admin-operations", role="admin")
+    import access_controller
+
+    for action in ("admin-reply", "admin-grant-list"):
+        ctx = access_controller.check_request(
+            {"X-Mablop-Token": make_session_token(admin["userId"])},
+            json.dumps({"action": action, "role": "member", "userId": "other"}),
+        )
+        assert ctx.role == "admin"
+
+
+# --- task 7.2 admin cost endpoint --------------------------------------------------------
+
+
+def test_admin_cost_summary_requires_verified_admin_and_ignores_body_user_id(h, create_user, make_session_token, monkeypatch):
+    member = create_user("membercost")
+    admin = create_user("admincost", role="admin")
+    calls = []
+    monkeypatch.setattr(h.auth_store, "list_users", lambda: [{"userId": admin["userId"], "loginId": "admincost", "role": "admin"}])
+    monkeypatch.setattr(h.admin_usage, "admin_cost_summary", lambda month, records: calls.append((month, records)) or {
+        "month": month, "users": [], "totals": {"calls": 0}, "unpricedTotals": {"calls": 0},
+        "currency": "USD", "empty": True,
+    })
+
+    denied = h.handler(_event({"action": "admin-cost-summary", "month": "2026-10", "userId": admin["userId"]}, make_session_token(member["userId"])))
+    allowed = h.handler(_event({"action": "admin-cost-summary", "month": "2026-10", "userId": member["userId"]}, make_session_token(admin["userId"])))
+
+    assert denied["statusCode"] == 403
+    assert allowed["statusCode"] == 200
+    assert calls == [("2026-10", [{"userId": admin["userId"], "loginId": "admincost", "role": "admin"}])]

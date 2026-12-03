@@ -3,11 +3,13 @@
 // (Req 3.1, 6.1). Resize/compress + 10-image cap via images.ts (Req 7.3, 7.4).
 // Browser never ships bytes to the Lambda; NO Bedrock/AWS SDK (Req 6.1). YAGNI: local state.
 import { useEffect, useState } from "react";
-import { CircleAlert, Check, Copy, Download, Info } from "lucide-react";
+import { CircleAlert, Check, Copy, Download, Info, Sparkles } from "lucide-react";
+import { useAuth } from "../auth/AuthContext";
 import { postJson, ApiRequestError } from "../api";
 import type {
   DraftResponse,
   DraftTier,
+  DraftProvider,
   GetUsageResponse,
   ResearchRunSummary,
   ResearchSummaryData,
@@ -47,6 +49,8 @@ export interface DraftingViewProps {
 
 export function DraftingView({ onDraftCreated, initialResearchRunId = null }: DraftingViewProps = {}) {
   const grants = useGrants();
+  const { user } = useAuth();
+  const isMember = user?.role === "member";
   const [title, setTitle] = useState("");
   const [outline, setOutline] = useState("");
   const [notes, setNotes] = useState("");
@@ -69,7 +73,10 @@ export function DraftingView({ onDraftCreated, initialResearchRunId = null }: Dr
   const [provenanceCount, setProvenanceCount] = useState(0);
   const [draftTier, setDraftTier] = useState<DraftTier | undefined>(undefined);
   // Lite drafts left this month; null until get-usage answers (or when it fails).
+  // Lite drafts left this month; null until get-usage answers (or when it fails).
   const [liteRemaining, setLiteRemaining] = useState<number | null>(null);
+  const [draftProvider, setDraftProvider] = useState<DraftProvider>("bedrock");
+  const [providerUsed, setProviderUsed] = useState<DraftProvider | undefined>(undefined);
 
   useEffect(() => {
     if (initialResearchRunId) setResearchRunId(initialResearchRunId);
@@ -206,6 +213,7 @@ export function DraftingView({ onDraftCreated, initialResearchRunId = null }: Dr
     setGeneralStyle(false);
     setProvenanceCount(0);
     setDraftTier(undefined);
+    setProviderUsed(undefined);
     try {
       const capped = capImages(images); // defensive re-cap (Req 7.4)
       let imageKeys: string[] = [];
@@ -262,6 +270,7 @@ export function DraftingView({ onDraftCreated, initialResearchRunId = null }: Dr
           outline,
           notes,
           imageKeys,
+          ...(isMember && draftProvider === "gemini" ? { draftProvider: "gemini" } : {}),
           // research inputs are added only when selected (request is unchanged otherwise)
           ...(researchRunId ? { researchRunId } : {}),
           // pasted material (e.g. the copied Google AI overview) is sent only when filled in
@@ -272,6 +281,7 @@ export function DraftingView({ onDraftCreated, initialResearchRunId = null }: Dr
       setMarkdown(draft.markdown);
       setGeneralStyle(draft.generalStyle === true);
       setDraftTier(draft.tier);
+      setProviderUsed(draft.provider ?? (draftProvider === "gemini" ? "gemini" : "bedrock"));
       if (typeof draft.liteRemaining === "number") setLiteRemaining(draft.liteRemaining);
       onDraftCreated?.(draft.draftId);
     } catch (err) {
@@ -287,7 +297,13 @@ export function DraftingView({ onDraftCreated, initialResearchRunId = null }: Dr
         return;
       }
       const msg =
-        err instanceof ApiRequestError ? `${err.code}: ${err.message}` : String(err);
+        err instanceof ApiRequestError
+          ? err.code === "gemini_key_unavailable" || err.code === "gemini_not_configured"
+            ? "Gemini 키가 아직 설정되지 않았어요. Bedrock을 선택하거나 운영자에게 문의해 주세요."
+            : err.code === "gemini_policy_denied" || err.code === "provider_policy_denied"
+              ? "Gemini 사용 정책을 통과하지 못했어요. Bedrock을 선택하거나 운영자에게 문의해 주세요."
+              : `${err.code}: ${err.message}`
+          : String(err);
       setError(msg);
     } finally {
       setLoading(false);
@@ -302,6 +318,19 @@ export function DraftingView({ onDraftCreated, initialResearchRunId = null }: Dr
 
       <form className="stack" onSubmit={submit}>
         <GrantSelect grants={grants} />
+        {isMember && (
+          <fieldset aria-label="초안 provider">
+            <legend>초안 provider</legend>
+            <label className="field">
+              사용할 provider
+              <select value={draftProvider} onChange={(e) => setDraftProvider(e.target.value as DraftProvider)} disabled={loading}>
+                <option value="bedrock">Bedrock (기본)</option>
+                <option value="gemini">Gemini</option>
+              </select>
+            </label>
+            <p className="field-hint">Gemini를 선택하면 서버에 보관된 관리자 키와 정책을 확인한 뒤 초안을 생성해요. 키가 없거나 정책상 사용할 수 없으면 명확한 오류를 표시합니다.</p>
+          </fieldset>
+        )}
         <div className="field-group">
           <label className="field">
             제목
@@ -431,6 +460,7 @@ export function DraftingView({ onDraftCreated, initialResearchRunId = null }: Dr
         markdown={markdown}
         generalStyle={generalStyle}
         tier={draftTier}
+        provider={providerUsed}
         provenanceCount={provenanceCount}
         error={error}
         copied={copied}
@@ -501,13 +531,14 @@ function DraftResult(props: {
   markdown?: string;
   generalStyle?: boolean;
   tier?: DraftTier;
+  provider?: DraftProvider;
   provenanceCount: number;
   error?: string;
   copied: boolean;
   onCopy: (text: string) => void;
   onDownload: (text: string) => void;
 }) {
-  const { loading, stage, elapsedSeconds, markdown, generalStyle, tier, provenanceCount, error, copied, onCopy, onDownload } = props;
+  const { loading, stage, elapsedSeconds, markdown, generalStyle, tier, provider, provenanceCount, error, copied, onCopy, onDownload } = props;
   if (loading) {
     return (
       <div className="callout page-section" role="status">
@@ -534,6 +565,9 @@ function DraftResult(props: {
         <div className="draft-result-actions">
           <div className="draft-result-heading">
             <h3 className="section-title">생성된 초안</h3>
+            {provider && (
+              <span className="badge badge-active"><Sparkles size={12} aria-hidden="true" />{provider === "gemini" ? "Gemini" : "Bedrock"}</span>
+            )}
             {tier && (
               <span className={tier === "lite" ? "badge badge-pending" : "badge badge-active"}>
                 {TIER_LABEL[tier]}

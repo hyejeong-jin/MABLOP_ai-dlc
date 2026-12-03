@@ -42,6 +42,11 @@ EXPECTED_ADMIN_ONLY = frozenset(
         "admin-update-voc-status",
         "admin-reply",
         "admin-get-voc",
+        "admin-gemini-key-status",
+        "admin-gemini-key-register",
+        "admin-gemini-key-rotate",
+        "admin-gemini-key-disable",
+        "admin-cost-summary",
     }
 )
 
@@ -71,10 +76,10 @@ def _gate_environment(monkeypatch):
     monkeypatch.setattr(access_controller, "_window", None)
 
 
-def test_admin_only_action_set_is_the_eleven_documented_actions():
-    """Req 4.8, 19.16: the gate covers exactly the twelve administrator actions."""
+def test_admin_only_action_set_is_documented_actions():
+    """All administrator actions, including Gemini key management, are gated."""
     assert access_controller.ADMIN_ONLY_ACTIONS == EXPECTED_ADMIN_ONLY
-    assert len(access_controller.ADMIN_ONLY_ACTIONS) == 16
+    assert len(access_controller.ADMIN_ONLY_ACTIONS) == 21
 
 
 @PBT_SETTINGS

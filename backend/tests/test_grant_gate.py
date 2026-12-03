@@ -280,10 +280,12 @@ def test_handler_get_result_draft_and_non_bedrock_actions_read_no_grants_file(ga
 
 
 @pytest.mark.parametrize("action", BEDROCK_ACTIONS)
-def test_handler_admin_runs_bedrock_action_without_grant_id_or_grants_read(gate, action):
+def test_handler_admin_cannot_run_member_bedrock_actions(gate, action):
     gate.s3_calls.clear()
     status, body = gate.send(gate.admin_token, {"action": action, "kind": "learn"})
-    assert (status, body) == (200, {"ran": action})
+    assert status == 403
+    assert body["error"]["code"] == "forbidden"
+    assert gate.calls == []
     assert gate.s3_calls.count("GetObject", _grants_key(gate.member_id)) == 0
     assert all("grants.json" not in (key or "") for key in gate.s3_calls.keys("GetObject"))
 

@@ -890,3 +890,57 @@ test("a second click on a grant 승인 while the request is running sends nothin
   await waitFor(() => expect(actions(calls, "admin-grant-list")).toHaveLength(2));
   expect(actions(calls, "admin-grant-approve")).toHaveLength(1);
 });
+
+// ---------------------------------------------------------------------------
+// 전체 비용
+// ---------------------------------------------------------------------------
+
+test("cost mode requests the selected KST month and renders user and total usage without source content", async () => {
+  const { calls } = wireApi();
+  vi.spyOn(api, "getAdminCostSummary").mockImplementation(async (month) => {
+    calls.push({ action: "admin-cost-summary", month });
+    return {
+        month,
+        users: [{
+          userId: "u_act",
+          loginId: "act01",
+          role: "member",
+          rows: [{ provider: "gemini", modelId: "gemini-test", calls: 2, inputTokens: 10, outputTokens: 20, cacheHits: 1, failedCalls: 0, pricingStatus: "unregistered", estimatedUsd: null, currency: "USD", pricingNote: "pricing unavailable" }],
+          totals: { calls: 2, inputTokens: 10, outputTokens: 20, cacheHits: 1, failedCalls: 0, pricedTotalUsd: 0, currency: "USD" },
+          unpricedUsage: [{ provider: "gemini", modelId: "gemini-test", calls: 2, inputTokens: 10, outputTokens: 20, cacheHits: 1, failedCalls: 0, pricingStatus: "unregistered", estimatedUsd: null, currency: "USD" }],
+          empty: false,
+        }],
+        totals: { calls: 2, inputTokens: 10, outputTokens: 20, cacheHits: 1, failedCalls: 0, pricedTotalUsd: 0, currency: "USD" },
+        unpricedTotals: { calls: 2, inputTokens: 10, outputTokens: 20, cacheHits: 1, failedCalls: 0, pricedTotalUsd: 0, currency: "USD", rows: [{ provider: "gemini", modelId: "gemini-test", calls: 2, inputTokens: 10, outputTokens: 20, cacheHits: 1, failedCalls: 0, pricingStatus: "unregistered", estimatedUsd: null, currency: "USD" }] },
+        currency: "USD",
+        empty: false,
+        prompt: "must never be rendered",
+      };
+  });
+
+  render(<AdminView mode="cost" />);
+  const month = await screen.findByLabelText("조회 월") as HTMLInputElement;
+  expect(month.value).toMatch(/^\d{4}-\d{2}$/);
+  await screen.findByText("act01");
+  expect(actions(calls, "admin-cost-summary")).toHaveLength(1);
+  expect(actions(calls, "admin-cost-summary")[0].month).toBe(month.value);
+  expect(screen.getByText("회원")).toBeInTheDocument();
+  expect(screen.getByText("가격 미등록 목록")).toBeInTheDocument();
+  expect(screen.getAllByText(/gemini\/gemini-test/).length).toBeGreaterThan(0);
+  expect(screen.getByText("전체 합계")).toBeInTheDocument();
+  expect(screen.queryByText("must never be rendered")).toBeNull();
+
+  fireEvent.change(month, { target: { value: "2025-02" } });
+  await waitFor(() => expect(actions(calls, "admin-cost-summary")).toHaveLength(2));
+  expect(actions(calls, "admin-cost-summary")[1]).toEqual({ action: "admin-cost-summary", month: "2025-02" });
+});
+
+test("cost mode shows an API error and does not expose request contents", async () => {
+  wireApi();
+  vi.spyOn(api, "getAdminCostSummary").mockRejectedValue(
+    new ApiRequestError(403, "admin_required", "관리자 권한이 필요합니다."),
+  );
+  render(<AdminView mode="cost" />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("관리자 권한이 필요합니다.");
+  expect(screen.queryByText(/prompt|draft|key/i)).toBeNull();
+});

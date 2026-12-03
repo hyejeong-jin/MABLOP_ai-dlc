@@ -11,7 +11,11 @@ class Context:
 
 def test_feature_action_contract_contains_user_owned_actions():
     assert contracts.NEW_ACTIONS == (
-        contracts.VOC_ACTIONS | contracts.RESEARCH_ACTIONS | contracts.ACTIVITY_ACTIONS
+        contracts.VOC_ACTIONS
+        | contracts.RESEARCH_ACTIONS
+        | contracts.ACTIVITY_ACTIONS
+        | contracts.GEMINI_KEY_ACTIONS
+        | contracts.ADMIN_USAGE_ACTIONS
     )
     assert "create-voc" in contracts.NEW_ACTIONS
     assert "run-research" in contracts.NEW_ACTIONS
@@ -54,3 +58,62 @@ def test_pagination_and_enum_validation_contract():
 def test_user_owned_key_contract_remains_relative_only():
     assert contracts.USER_DATA_RELATIVE_PREFIXES
     assert all(not prefix.startswith("users/") for prefix in contracts.USER_DATA_RELATIVE_PREFIXES)
+
+
+def test_research_request_contracts_are_separate_from_persisted_source_types():
+    from contracts import research as research_contracts
+
+    keyword = research_contracts.classify_research_request({"keyword": "여행 준비물"})
+    assert keyword == {
+        "contractType": "keyword-research",
+        "keyword": "여행 준비물",
+        "links": [],
+    }
+    assert research_contracts.classify_research_request(
+        {"keyword": "여행 준비물", "links": []}
+    )["contractType"] == "keyword-research"
+    assert research_contracts.classify_research_request(
+        {"keyword": "여행 준비물", "links": ["https://example.com"]}
+    )["contractType"] == "link-research"
+    assert "keyword-research" not in research_contracts.SOURCE_TYPES
+    assert "gemini-web" in research_contracts.SOURCE_TYPES
+
+
+def test_provider_info_source_requires_modern_fields_and_provenance():
+    from contracts import research as research_contracts
+
+    valid = {
+        "sourceId": "src_provider",
+        "sourceType": "gemini-web",
+        "provider": "gemini-web",
+        "title": "자료",
+        "providerReference": "ref-123",
+        "query": "여행",
+        "collectedAt": "2025-01-01T00:00:00Z",
+        "status": "succeeded",
+        "sourceLabel": "fact",
+        "provenance": {
+            "provider": "gemini-web", "query": "여행", "executionOrder": 0,
+            "fallback": False, "cacheHit": False,
+        },
+    }
+    assert research_contracts.validate_info_source(valid) == valid
+    for field in ("query", "sourceLabel", "provenance"):
+        invalid = {key: value for key, value in valid.items() if key != field}
+        with pytest.raises(MablopError):
+            research_contracts.validate_info_source(invalid)
+
+
+def test_failed_provider_source_requires_retryability_and_error_details():
+    from contracts import research as research_contracts
+
+    source = {
+        "sourceId": "src_failed", "sourceType": "google-ai-overview",
+        "provider": "serpapi", "query": "여행",
+        "collectedAt": "2025-01-01T00:00:00Z", "status": "failed",
+        "sourceLabel": "unavailable", "errorCode": "timeout",
+        "errorMessage": "timed out", "retryable": True,
+        "provenance": {"provider": "serpapi", "query": "여행", "executionOrder": 1,
+                        "fallback": True, "cacheHit": False},
+    }
+    assert research_contracts.validate_info_source(source)["retryable"] is True

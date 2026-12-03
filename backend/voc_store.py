@@ -19,6 +19,7 @@ from errors import MablopError
 INDEX_KEY = "metadata/voc-index.json"
 RECORD_KEY_PREFIX = "metadata/voc/"
 
+VOC_SOURCE_TYPES = frozenset({"voc"})
 VOC_STATUSES = frozenset({"new", "reviewing", "confirmed", "archived"})
 CATEGORIES = frozenset({"inquiry", "suggestion", "bug", "other"})
 DEFAULT_CATEGORY = "other"
@@ -28,6 +29,11 @@ _MAX_REPLY_LENGTH = 5_000
 _PREVIEW_LENGTH = 160
 
 
+def validate_voc_source_type(value: Any) -> str:
+    """Keep VOC source validation at the VOC storage boundary."""
+    if value not in VOC_SOURCE_TYPES:
+        raise _validation("sourceType is invalid")
+    return value
 def _now() -> str:
     """Return a UTC timestamp with millisecond precision."""
     value = datetime.now(timezone.utc)

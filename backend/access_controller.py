@@ -195,6 +195,44 @@ ADMIN_ONLY_ACTIONS = frozenset(
         "admin-update-voc-status",
         "admin-reply",
         "admin-get-voc",
+        "admin-gemini-key-status",
+        "admin-gemini-key-register",
+        "admin-gemini-key-rotate",
+        "admin-gemini-key-disable",
+        # Declared now so a future cost handler cannot bypass the gate.
+        "admin-cost-summary",
+    }
+)
+
+# Administrator accounts are deliberately not user-workspace accounts. These
+# actions remain available to members only; the admin VOC/Grant operations
+# above are the explicit operational exceptions.
+ADMIN_BLOCKED_ACTIONS = frozenset(
+    {
+        "issue-presigned-urls",
+        "learn-style",
+        "analyze-images",
+        "generate-draft",
+        "get-result",
+        "get-learning-status",
+        "preview-learning-sources",
+        "rebuild-from-stored",
+        "grant-request",
+        "grant-list-mine",
+        "list-drafts",
+        "delete-draft",
+        "get-usage",
+        "get-learning-post",
+        "rename-learning-post",
+        "run-research",
+        "get-research-run",
+        "list-research-runs",
+        "get-activity",
+        "create-voc",
+        "list-voc",
+        "get-voc",
+        "update-voc",
+        "archive-voc",
     }
 )
 
@@ -286,6 +324,8 @@ def check_request(headers: dict, body, now: float = None) -> RequestContext:
 
         ctx = _authenticate(headers, now)
         if action in ADMIN_ONLY_ACTIONS and ctx.role != "admin":
+            raise MablopError("forbidden", auth_messages.ADMIN_REQUIRED)
+        if action in ADMIN_BLOCKED_ACTIONS and ctx.role == "admin":
             raise MablopError("forbidden", auth_messages.ADMIN_REQUIRED)
         return RequestContext(action, ctx.user_id, ctx.role, ctx.user)
     except MablopError:

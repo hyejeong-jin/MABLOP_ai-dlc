@@ -15,11 +15,15 @@ _state = {}
 _ADMIN = object()
 
 
-@pytest.fixture
-def h(s3_bucket, signing_secret, create_user, make_session_token):
-    """Fresh moto S3/SSM + an admin Session_Token; reload modules so warm rate-limit state is reset.
+_TEST_GRANT_ID = "g-test"
 
-    Existing Bedrock actions run as an admin token, which is exempt from Grant verification.
+
+@pytest.fixture
+def h(s3_bucket, signing_secret, create_user, make_session_token, monkeypatch):
+    """Fresh moto S3/SSM + a member Session_Token; reload modules so warm rate-limit state is reset.
+
+    Admins are blocked from member workspace actions (mablop_admin policy), so routing runs as a
+    member whose Grant always verifies; Grant rules themselves are covered in test_grant_gate.py.
     """
     import s3store
 
@@ -30,13 +34,18 @@ def h(s3_bucket, signing_secret, create_user, make_session_token):
     import handler
 
     importlib.reload(handler)
-    admin = create_user("admin1", role="admin")
-    _state["admin"] = make_session_token(admin["userId"])
+    import grant_service
+
+    monkeypatch.setattr(grant_service, "verify", lambda *a, **k: True)
+    member = create_user("member1", role="member")
+    _state["admin"] = make_session_token(member["userId"])
     yield handler
 
 
 def _event(body, token=_ADMIN, base64_encode=False):
     """Build a minimal Function URL v2 event with optional Session_Token / base64 body."""
+    if isinstance(body, dict) and "grantId" not in body:
+        body = {**body, "grantId": _TEST_GRANT_ID}
     raw = body if isinstance(body, str) else json.dumps(body)
     if token is _ADMIN:
         token = _state["admin"]
