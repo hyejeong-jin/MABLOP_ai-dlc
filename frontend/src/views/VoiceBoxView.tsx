@@ -376,7 +376,7 @@ export function VoiceBoxView() {
     <section className="feature-stack vb" aria-labelledby="voicebox-title">
       <div className="vb-head">
         <div>
-          <h2 id="voicebox-title" className="page-title section-accent">
+          <h2 id="voicebox-title" className="page-title">
             사용자의 목소리함
           </h2>
           <p className="page-lead">

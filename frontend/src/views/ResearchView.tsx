@@ -253,8 +253,8 @@ export function ResearchView({ onUseInDraft }: ResearchViewProps = {}) {
       </header>
 
       <form className="research-card" onSubmit={submit} noValidate aria-describedby="research-guide">
+        <GrantSelect grants={grants} />
         <div className="research-input-row">
-          <GrantSelect grants={grants} />
           <div className="research-keyword">
             <label htmlFor="research-keyword">키워드</label>
             <input
@@ -301,15 +301,17 @@ export function ResearchView({ onUseInDraft }: ResearchViewProps = {}) {
               </div>
             ))}
           </div>
-          <button
-            type="button"
-            className="btn-sm"
-            onClick={() => setLinks((p) => [...p, ""])}
-            disabled={running || links.length >= MAX_LINKS}
-          >
-            링크 추가
-          </button>
-          <p className="source-meta">{links.length}/{MAX_LINKS}개</p>
+          <div className="research-link-actions">
+            <button
+              type="button"
+              className="btn-sm"
+              onClick={() => setLinks((p) => [...p, ""])}
+              disabled={running || links.length >= MAX_LINKS}
+            >
+              링크 추가
+            </button>
+            <p className="source-meta">{links.length}/{MAX_LINKS}개</p>
+          </div>
         </details>
 
         {error && (

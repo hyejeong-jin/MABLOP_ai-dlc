@@ -81,6 +81,15 @@
         "arn:aws:ssm:us-east-1:${AccountId}:parameter${MablopBraveKeySsmPath}",
         "arn:aws:ssm:us-east-1:${AccountId}:parameter${MablopSerpKeySsmPath}"
       ]
+    },
+    {
+      "Sid": "ManageGeminiKey",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:GetParameter",
+        "ssm:PutParameter"
+      ],
+      "Resource": "arn:aws:ssm:us-east-1:${AccountId}:parameter${MablopGeminiKeySsmPath}"
     }
   ]
 }

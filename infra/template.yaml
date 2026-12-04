@@ -33,6 +33,13 @@ Parameters:
     Default: /mablop/serp-api-key
     Description: SSM Parameter Store path holding the SerpApi key (SecureString).
 
+  # Gemini API key: written by the admin "Gemini key" screen through the Lambda (register /
+  # rotate / disable). Only the PATH lives here; the value is a SecureString (aws/ssm KMS key).
+  MablopGeminiKeySsmPath:
+    Type: String
+    Default: /mablop/gemini-api-key
+    Description: SSM Parameter Store path holding the admin-managed Gemini API key (SecureString).
+
   # Bedrock model ids - locked us-east-1 selections (decisions.md D14); override per-env.
   EmbeddingModelId:
     Type: String
@@ -203,6 +210,14 @@ Resources:
                   - !Sub "arn:aws:ssm:us-east-1:${AWS::AccountId}:parameter${MablopSigningSecretSsmPath}"
                   - !Sub "arn:aws:ssm:us-east-1:${AWS::AccountId}:parameter${MablopBraveKeySsmPath}"
                   - !Sub "arn:aws:ssm:us-east-1:${AWS::AccountId}:parameter${MablopSerpKeySsmPath}"
+              # Admin-managed Gemini key: read and overwrite one parameter only (no delete;
+              # disable writes a tombstone value).
+              - Sid: ManageGeminiKey
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:PutParameter
+                Resource: !Sub "arn:aws:ssm:us-east-1:${AWS::AccountId}:parameter${MablopGeminiKeySsmPath}"
 
   # Single Python Lambda, routed by `action` (Req 8.1).
   MablopFunction:
@@ -234,6 +249,7 @@ Resources:
           # Brave Search API key is read from SSM at runtime; only the path is configured here.
           MABLOP_BRAVE_KEY_SSM_PATH: !Ref MablopBraveKeySsmPath
           MABLOP_SERP_KEY_SSM_PATH: !Ref MablopSerpKeySsmPath
+          MABLOP_GEMINI_KEY_SSM_PATH: !Ref MablopGeminiKeySsmPath
           MABLOP_EMBED_MODEL: !Ref EmbeddingModelId
           MABLOP_TEXT_MODEL: !Ref TextModelId
           MABLOP_STYLE_MODEL: !Ref StyleModelId

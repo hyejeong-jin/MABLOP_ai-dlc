@@ -563,6 +563,7 @@ EXPECTED_SIDS = {
     "DeleteUserObjects",
     "LogsOnly",
     "ReadToken",
+    "ManageGeminiKey",
 }
 
 
@@ -746,3 +747,17 @@ def test_account_id_placeholder_only_inside_sub():
     template = _load_template()
     offenders = [s for s in _plain_strings(template) if "${AWS::AccountId}" in s]
     assert not offenders, f"${{AWS::AccountId}} used outside !Sub: {offenders}"
+
+
+def test_gemini_key_statement_is_one_parameter_get_and_put_only():
+    """The admin Gemini key: Get/Put on exactly one SSM path, no delete, same in both files."""
+    expected = "arn:aws:ssm:us-east-1:${AccountId}:parameter${MablopGeminiKeySsmPath}"
+    for stmt in (
+        _stmt_by_sid(_template_statements(), "ManageGeminiKey"),
+        _stmt_by_sid(_load_policy()["Statement"], "ManageGeminiKey"),
+    ):
+        assert sorted(_as_list(stmt["Action"])) == ["ssm:GetParameter", "ssm:PutParameter"]
+        resources = _as_list(stmt["Resource"])
+        assert len(resources) == 1
+        norm = _norm_template_resource(resources[0]) if not isinstance(resources[0], str) else _norm_policy_resource(resources[0])
+        assert norm == expected

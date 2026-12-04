@@ -124,7 +124,7 @@ export function ActivitySection() {
     <section className="card activity-section" aria-labelledby="profile-activity-title">
       <div className="usage-header">
         <div>
-          <h3 className="section-title section-accent" id="profile-activity-title">포스트 작성 활동</h3>
+          <h3 className="section-title" id="profile-activity-title">포스트 작성 활동</h3>
           <p className="meta">최근 1년 동안 초안 작성과 스타일 학습을 날짜별로 보여줘요.</p>
         </div>
       </div>

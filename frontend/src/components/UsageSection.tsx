@@ -50,7 +50,7 @@ export function UsageSection() {
       <section className="card usage-card" aria-labelledby="profile-usage-title">
         <div className="usage-header">
           <div>
-            <h3 className="section-title section-accent" id="profile-usage-title">
+            <h3 className="section-title" id="profile-usage-title">
               내 월 사용량
             </h3>
             <p className="meta">AWS Bedrock 사용 비용과 모델별 상세 내역</p>

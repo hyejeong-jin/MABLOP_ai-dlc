@@ -1,14 +1,18 @@
 """Administrator Gemini key metadata and secret-storage boundary.
 
 The metadata document is safe to persist at ``users/_auth``.  The key itself is
-passed only to the injected ``SecretStore`` implementation.  Production wiring
-can provide an encrypted S3/KMS-backed implementation; tests provide
-``InMemorySecretStore`` and never use an operating key.
+passed only to the ``SecretStore`` implementation. Production uses
+``SsmSecretStore``: one SSM Parameter Store SecureString (encrypted with the
+AWS-managed ``aws/ssm`` KMS key) whose path comes from
+``MABLOP_GEMINI_KEY_SSM_PATH``. Tests inject ``InMemorySecretStore`` and never
+use an operating key.
 """
 from __future__ import annotations
 
 import hashlib
+import os
 import threading
+import time
 from datetime import datetime, timezone
 from typing import Protocol
 
@@ -19,6 +23,8 @@ from errors import MablopError
 _METADATA_KEY = "gemini-key-metadata.json"
 _SECRET_NAME = "gemini/admin/api-key"
 _lock = threading.RLock()
+_METADATA_TTL_SECONDS = 60  # other warm containers see rotate/disable within a minute
+_TOMBSTONE = "disabled"  # written on disable; the role has no ssm:DeleteParameter
 
 
 class SecretStore(Protocol):
@@ -45,26 +51,60 @@ class InMemorySecretStore:
         self._values.pop(name, None)
 
 
-class EncryptedS3SecretStore:
-    """Interface marker for production encrypted-S3 wiring.
+class SsmSecretStore:
+    """Production store: one SSM SecureString at a fixed path (the ``name`` is ignored).
 
-    It intentionally cannot silently store plaintext. Applications must inject a
-    concrete implementation that encrypts before ``s3store.put_bytes`` and
-    decrypts only inside the provider boundary.
+    ``delete`` overwrites the value with a tombstone instead of deleting, so the
+    Lambda role needs only ssm:GetParameter and ssm:PutParameter on that one path.
+    The value is never logged or put into an error message.
     """
 
-    def put(self, name: str, secret: str) -> None:  # pragma: no cover - wiring guard
-        raise NotImplementedError("inject an encrypted secret-store implementation")
+    def __init__(self, path: str, client=None):
+        if not path or not path.startswith("/"):
+            raise ValueError("SSM parameter path must start with /")
+        self._path = path
+        self._client = client
 
-    def get(self, name: str) -> str | None:  # pragma: no cover - wiring guard
-        raise NotImplementedError("inject an encrypted secret-store implementation")
+    def _ssm(self):
+        if self._client is None:
+            import boto3
 
-    def delete(self, name: str) -> None:  # pragma: no cover - wiring guard
-        raise NotImplementedError("inject an encrypted secret-store implementation")
+            region = os.environ.get("MABLOP_BEDROCK_REGION", "us-east-1")
+            self._client = boto3.client("ssm", region_name=region)
+        return self._client
+
+    def put(self, name: str, secret: str) -> None:
+        self._ssm().put_parameter(
+            Name=self._path, Value=secret, Type="SecureString", Overwrite=True, Tier="Standard"
+        )
+
+    def get(self, name: str) -> str | None:
+        client = self._ssm()
+        try:
+            value = client.get_parameter(Name=self._path, WithDecryption=True)["Parameter"]["Value"]
+        except client.exceptions.ParameterNotFound:
+            return None
+        return None if not value or value == _TOMBSTONE else value
+
+    def delete(self, name: str) -> None:
+        self._ssm().put_parameter(
+            Name=self._path, Value=_TOMBSTONE, Type="SecureString", Overwrite=True, Tier="Standard"
+        )
 
 
-_secret_store: SecretStore = InMemorySecretStore()
+_secret_store: SecretStore | None = None  # resolved lazily from the environment
 _metadata: dict | None = None
+_metadata_loaded_at: float = 0.0
+_secret_cache: tuple[str, str] | None = None  # (keyFingerprint, secret) for this container
+
+
+def _store() -> SecretStore:
+    """The injected store, else SSM when MABLOP_GEMINI_KEY_SSM_PATH is set, else in-memory."""
+    global _secret_store
+    if _secret_store is None:
+        path = os.environ.get("MABLOP_GEMINI_KEY_SSM_PATH", "")
+        _secret_store = SsmSecretStore(path) if path else InMemorySecretStore()
+    return _secret_store
 
 
 def _metadata_key() -> str:
@@ -74,22 +114,27 @@ def _metadata_key() -> str:
 
 
 def _load_metadata() -> dict | None:
-    global _metadata
-    if _metadata is not None:
+    """Metadata cached for a short TTL so rotate/disable reach every warm container."""
+    global _metadata, _metadata_loaded_at
+    now = time.monotonic()
+    if _metadata is not None and now - _metadata_loaded_at < _METADATA_TTL_SECONDS:
         return _metadata
     try:
         import s3store
         found = s3store.read_json_optional(_metadata_key())
         _metadata = found[0] if found else None
+        _metadata_loaded_at = now
     except Exception:
-        # Unit tests can use the injected fake without configuring S3.
-        _metadata = None
+        # Unit tests can use the injected fake without configuring S3; keep the last value.
+        pass
     return _metadata
 
 
 def _save_metadata(value: dict) -> None:
-    global _metadata
+    global _metadata, _metadata_loaded_at, _secret_cache
     _metadata = value
+    _metadata_loaded_at = time.monotonic()
+    _secret_cache = None
     try:
         import s3store
         s3store.put_json(_metadata_key(), value)
@@ -108,9 +153,11 @@ def set_secret_store(store: SecretStore) -> None:
 
 def reset_for_tests() -> None:
     """Reset module state; intended for isolated tests only."""
-    global _secret_store, _metadata
+    global _secret_store, _metadata, _metadata_loaded_at, _secret_cache
     _secret_store = InMemorySecretStore()
     _metadata = None
+    _metadata_loaded_at = 0.0
+    _secret_cache = None
 
 
 def _now() -> str:
@@ -156,7 +203,7 @@ def register(secret: str, actor_id: str) -> dict:
         if current and current.get("configured"):
             raise MablopError("validation_error", "Gemini API key가 이미 등록되어 있습니다.")
         created = _now()
-        _secret_store.put(_SECRET_NAME, secret)
+        _store().put(_SECRET_NAME, secret)
         _save_metadata({
             "configured": True, "status": "active", "createdAt": created,
             "rotatedAt": None, "lastUsedAt": None, "keyFingerprint": _fingerprint(secret),
@@ -174,7 +221,7 @@ def rotate(secret: str, actor_id: str) -> dict:
         if not current or not current.get("configured"):
             raise MablopError("not_found", "Gemini API key가 설정되지 않았습니다.")
         rotated = _now()
-        _secret_store.put(_SECRET_NAME, secret)
+        _store().put(_SECRET_NAME, secret)
         _save_metadata({**current, "status": "active", "rotatedAt": rotated,
                         "keyFingerprint": _fingerprint(secret)})
         result = _public(_metadata)
@@ -188,7 +235,7 @@ def disable(actor_id: str) -> dict:
         current = _load_metadata()
         if not current or not current.get("configured"):
             raise MablopError("not_found", "Gemini API key가 설정되지 않았습니다.")
-        _secret_store.delete(_SECRET_NAME)
+        _store().delete(_SECRET_NAME)
         _save_metadata({**current, "status": "disabled"})
         result = _public(_metadata)
     _audit("gemini-key-disable", "ok", actor_id)
@@ -197,8 +244,16 @@ def disable(actor_id: str) -> dict:
 
 def get_active_secret() -> str | None:
     """Provider-only access; callers must not serialize, log, or persist the result."""
+    global _secret_cache
     with _lock:
         current = _load_metadata()
         if not current or current.get("status") != "active":
             return None
-        return _secret_store.get(_SECRET_NAME)
+        fingerprint = current.get("keyFingerprint")
+        # Reuse the decrypted value only while it still matches the current key.
+        if _secret_cache is not None and fingerprint and _secret_cache[0] == fingerprint:
+            return _secret_cache[1]
+        secret = _store().get(_SECRET_NAME)
+        if secret and fingerprint and _fingerprint(secret) == fingerprint:
+            _secret_cache = (fingerprint, secret)
+        return secret
