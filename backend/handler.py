@@ -17,6 +17,7 @@ import draft_history
 import activity_store
 import admin_usage
 import auth_store
+import chat_service
 import drafting_engine
 import errors
 import grant_service
@@ -129,6 +130,9 @@ DISPATCH = {
     "list-research-runs": lambda body, ctx: _list_research_runs(body),
 }
 
+# Draft_Session chat actions (ai-draft-development-chatbot task 4.1).
+DISPATCH.update(chat_service.ACTIONS)
+
 # The twenty actions added by user-auth-admin: an unexpected exception there is
 # reported with a generic message only (Req 6.6, 22.11).
 AUTH_SCOPE_ACTIONS = frozenset(
@@ -179,6 +183,9 @@ AUTH_SCOPE_ACTIONS = frozenset(
 )
 
 
+AUTH_SCOPE_ACTIONS = AUTH_SCOPE_ACTIONS | chat_service.CHAT_ACTIONS
+
+
 def _research_fetch(url: str) -> str:
     """Fetch and reduce one public source on the backend only."""
     return crawler.extract_body(crawler.crawl(url))
@@ -194,14 +201,13 @@ def _generate_draft(body: dict, ctx) -> dict:
     provider = gemini_policy.validate_draft_provider(body.get("draftProvider"))
     request = dict(body)
     request["draftProvider"] = provider
-    # Fallback may use Bedrock only when this request already passed its Grant gate.
-    request["_bedrockFallbackAuthorized"] = ctx.role == "admin" or ctx.tier == drafting_engine.TIER_QUALITY
-    request["_geminiFallbackPolicy"] = gemini_policy.fallback_allowed(
-        True, policy=None
-    )
+    # Fallback may use Bedrock only after the approved-account authorization (no Grant gate).
+    # Passed as an argument from the verified ctx, never read from the request body.
+    bedrock_fallback = ctx.role == "admin" or ctx.tier == drafting_engine.TIER_QUALITY
     if provider == "bedrock":
-        return drafting_engine.generate_draft(body, tier=ctx.tier)
-    return drafting_engine.generate_draft(request, tier=ctx.tier, provider=provider)
+        return drafting_engine.generate_draft(body, tier=ctx.tier, bedrock_fallback=bedrock_fallback)
+    return drafting_engine.generate_draft(request, tier=ctx.tier, provider=provider,
+                                          bedrock_fallback=bedrock_fallback)
 
 
 def _admin_cost_summary(body: dict, ctx) -> dict:
@@ -290,6 +296,8 @@ def _run_research(body: dict) -> dict:
         links = []
     # The keyword drives one Brave web search; any legacy `search` field is ignored.
     search_setting = {"enabled": True, "queries": [keyword]}
+    progress = research.ProgressTracker()
+    progress.advance("preparing")
     try:
         budget = body.get("budget") if isinstance(body.get("budget"), dict) else {}
         max_search_calls = budget.get("maxSearchCalls", 1)
@@ -352,11 +360,13 @@ def _run_research(body: dict) -> dict:
                     adapter_type = research_providers.ADAPTER_TYPES[spec.name]
                     adapters[spec.name] = adapter_type()
             evaluator = research.CostBudgetEvaluator(budget)
+            progress.advance("searching")
             provider_key = cache_key
             provider_sources, provider_controls = research_providers.execute_provider_plan(
                 keyword, run_id, plan, adapters, evaluator=evaluator, budget=budget,
                 cache_key=None,
             )
+            progress.advance("collecting_sources")
             # Preserve the existing bounded enrichment behavior for web results.
             enriched = 0
             for source in provider_sources:
@@ -412,6 +422,7 @@ def _run_research(body: dict) -> dict:
                 max_search_calls=max_search_calls,
                 budget=budget,
                 enrich_top=3,
+                progress=progress,
             )
     except (research.ResearchValidationError, research.URLValidationError, ValueError) as exc:
         raise MablopError("validation_error", str(exc)) from exc
@@ -458,6 +469,7 @@ def _run_research(body: dict) -> dict:
     evaluator.controls.extend(c for c in collected["controls"] if c.endswith("_reached"))
     import bedrock
 
+    progress.advance("summarizing")
     summarized, info = research.summarize_sources(
         remapped,
         lambda prompt, tokens: bedrock.text_generate(prompt, _research_model(), max_tokens=tokens),
@@ -488,10 +500,13 @@ def _run_research(body: dict) -> dict:
         "partial": partial,
         "omitted": omitted,
     }
+    progress.advance("saving")
+    progress.finish(run_status)
     run = {
         "runId": run_id,
         "contractType": contract_type,
         "status": run_status,
+        **progress.fields(),
         "keyword": keyword,
         "overview": (summarized.get("overview") or "")[:120],
         "primarySourceIds": primary_ids,
@@ -560,6 +575,7 @@ def _run_research(body: dict) -> dict:
         "retryable": saved_run.get("retryable", False),
         "costControl": saved_run.get("costControl", {}),
         "keyword": keyword,
+        **progress.fields(),
     }
 
 
@@ -608,7 +624,7 @@ def _generic_failure(err: Exception, event: str, user_id=None) -> dict:
 
 
 def handler(event: dict, context=None) -> dict:
-    """Authenticate, parse, look up the action, check the Grant, then dispatch in the user's scope."""
+    """Authenticate, parse, look up the action, authorize by account approval and role, then dispatch in the user's scope."""
     event = event or {}
     headers = event.get("headers") or {}
     action = None
@@ -628,7 +644,7 @@ def handler(event: dict, context=None) -> dict:
         if fn is None:
             raise MablopError("bad_request", f"unknown action: {action!r}")
         generic_stage = True  # Grant lookup is storage I/O; keep its failures generic.
-        ctx = access_controller.authorize(ctx, body)  # Grant gate + server-side draft tier
+        ctx = access_controller.authorize(ctx, body)  # approval/role authorization; no Grant gate
         generic_stage = False
         if ctx.user_id:
             with user_scope.bind(ctx.user_id):

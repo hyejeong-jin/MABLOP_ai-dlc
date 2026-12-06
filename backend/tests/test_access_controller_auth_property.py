@@ -1,4 +1,4 @@
-"""Property-based tests for access_controller.check_request: the authentication gate.
+﻿"""Property-based tests for access_controller.check_request: the authentication gate.
 
 Property 8 (Req 4.1, 4.3, 4.4, 4.5, 10.1). Hypothesis + moto + pytest. A request to
 any action outside {login, register, bootstrap-admin} is authenticated if and only
@@ -38,7 +38,7 @@ _LOGIN_ID = "tester"
 
 _KNOWN_ACTIONS = sorted(
     access_controller.ADMIN_ONLY_ACTIONS
-    | access_controller.BEDROCK_ACTIONS
+    | {"learn-style", "generate-draft", "run-research", "send-chat-turn", "get-result"}
     | {"get-me", "change-password", "list-drafts", "delete-draft", "refresh", "health", "ping"}
 )
 

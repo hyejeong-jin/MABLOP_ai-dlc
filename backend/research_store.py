@@ -150,6 +150,22 @@ def get_research_run(run_id: str) -> dict[str, Any]:
     return record
 
 
+def read_run_material(run_id: str) -> dict[str, Any]:
+    """Read one run, its summary and its sources, all inside the acting user's prefix.
+
+    Another user's or a missing id raises ``not_found``; ownership is decided only
+    by the S3 key prefix and the stored ``ownerId`` of the acting user.
+    """
+    run = get_research_run(run_id)
+    summary = None
+    if run.get("summaryId"):
+        try:
+            summary = get_research_summary(run["summaryId"])
+        except MablopError:
+            summary = None
+    return {"run": run, "summary": summary, "sources": list_info_sources(run_id)}
+
+
 def list_research_runs(*, limit: int = 100, cursor: str | None = None) -> dict[str, Any]:
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
         raise MablopError("validation_error", "limit must be between 1 and 100")

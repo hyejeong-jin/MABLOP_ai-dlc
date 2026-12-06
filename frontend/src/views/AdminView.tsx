@@ -1,6 +1,6 @@
 // Administrator page "관리" (Req 15.1-15.18, 9.18, 9.19, 19).
-// Three sections: pending registrations, all users, and "권한 관리" for Bedrock usage Grants.
-// The user list and the Grant list load independently, so one failing does not blank the other.
+// Sections: pending registrations and all users (account approval), plus Gemini key and cost modes.
+// AI token Grants are no longer managed here: approved members use the service without a Grant.
 // A temporary password and the legacy-binding notices live in component state only (Req 15.7).
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CircleAlert, Copy } from "lucide-react";
@@ -19,8 +19,6 @@ import { formatKst, formatKstDate } from "../format";
 
 type UserStatus = "pending" | "active" | "disabled";
 type UserAction = "approve" | "reject" | "disable" | "enable" | "reset" | "delete";
-type GrantAction = "approve" | "reject" | "revoke";
-type ExpiryDays = 7 | 30 | 90;
 
 interface AdminUser {
   userId: string;
@@ -30,19 +28,6 @@ interface AdminUser {
   status: UserStatus;
   createdAt: string;
   approvedAt: string | null;
-}
-
-interface AdminGrant {
-  userId: string;
-  loginId: string;
-  name: string;
-  id: string;
-  status: "requested" | "approved" | "rejected" | "revoked";
-  purpose: string | null;
-  requestedAt: string;
-  decidedAt: string | null;
-  expiresAt: string | null;
-  expired: boolean;
 }
 
 interface LegacyBinding {
@@ -70,8 +55,6 @@ interface TempPassword {
 const FALLBACK_MESSAGE = "요청을 처리하지 못했습니다. 잠시 후 다시 시도하세요.";
 const LEGACY_FALLBACK_MESSAGE = "기존 데이터 연결에 실패했습니다. 승인은 유지되었습니다.";
 const COPY_FAILED_MESSAGE = "복사하지 못했습니다. 비밀번호를 직접 선택해 복사하세요.";
-const DEFAULT_EXPIRY_DAYS: ExpiryDays = 30;
-const EXPIRY_CHOICES: readonly ExpiryDays[] = [7, 30, 90];
 
 const USER_ACTION_NAME: Record<UserAction, string> = {
   approve: "admin-approve-user",
@@ -82,22 +65,11 @@ const USER_ACTION_NAME: Record<UserAction, string> = {
   delete: "admin-delete-user",
 };
 
-const GRANT_ACTION_NAME: Record<GrantAction, string> = {
-  approve: "admin-grant-approve",
-  reject: "admin-grant-reject",
-  revoke: "admin-grant-revoke",
-};
-
 const USER_CONFIRM_TEXT: Partial<Record<UserAction, string>> = {
   reject: "이 가입 신청을 거절할까요?",
   disable: "이 계정을 비활성화할까요?",
   reset: "비밀번호를 초기화할까요?",
   delete: "정말 삭제할까요? 이 사용자의 모든 데이터가 영구 삭제됩니다.",
-};
-
-const GRANT_CONFIRM_TEXT: Partial<Record<GrantAction, string>> = {
-  reject: "이 사용 권한 신청을 거절할까요?",
-  revoke: "이 사용 권한을 폐기할까요?",
 };
 
 const STATUS_LABEL: Record<UserStatus, string> = {
@@ -117,10 +89,6 @@ function errorMessage(err: unknown): string {
   return FALLBACK_MESSAGE;
 }
 
-function grantKey(userId: string, grantId: string): string {
-  return `${userId}:${grantId}`;
-}
-
 function withKey<T>(set: ReadonlySet<T>, key: T): Set<T> {
   const next = new Set(set);
   next.add(key);
@@ -138,22 +106,6 @@ function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {
   const next = { ...record };
   delete next[key];
   return next;
-}
-
-function grantBadge(grant: AdminGrant): { label: string; className: string } {
-  if (grant.status === "approved" && grant.expired) {
-    return { label: "만료", className: "badge badge-disabled" };
-  }
-  switch (grant.status) {
-    case "approved":
-      return { label: "승인", className: "badge badge-active" };
-    case "rejected":
-      return { label: "거절", className: "badge badge-disabled" };
-    case "revoked":
-      return { label: "폐기", className: "badge badge-disabled" };
-    default:
-      return { label: "대기", className: "badge badge-pending" };
-  }
 }
 
 function SectionError({ message }: { message: string }) {
@@ -301,19 +253,6 @@ export function AdminView({ mode = "users" }: { mode?: "users" | "gemini" | "cos
   const [tempPassword, setTempPassword] = useState<TempPassword | null>(null);
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
 
-  // Grants
-  const [grants, setGrants] = useState<AdminGrant[]>([]);
-  const [grantsLoading, setGrantsLoading] = useState(true);
-  const [grantsError, setGrantsError] = useState<string | null>(null);
-  const [confirmingGrant, setConfirmingGrant] = useState<{
-    userId: string;
-    grantId: string;
-    action: GrantAction;
-  } | null>(null);
-  const [grantBusy, setGrantBusy] = useState<ReadonlySet<string>>(new Set());
-  const [grantErrors, setGrantErrors] = useState<Record<string, string>>({});
-  const [expiryDays, setExpiryDays] = useState<Record<string, ExpiryDays>>({});
-
   const keyInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -364,7 +303,6 @@ export function AdminView({ mode = "users" }: { mode?: "users" | "gemini" | "cos
 
   // A response that arrives after a newer request started is discarded.
   const usersRequest = useRef(0);
-  const grantsRequest = useRef(0);
 
   const loadUsers = useCallback(async () => {
     const request = ++usersRequest.current;
@@ -381,35 +319,13 @@ export function AdminView({ mode = "users" }: { mode?: "users" | "gemini" | "cos
     }
   }, []);
 
-  const loadGrants = useCallback(async () => {
-    const request = ++grantsRequest.current;
-    try {
-      const res = await postJson<{ grants: AdminGrant[] }>({ action: "admin-grant-list" });
-      if (request !== grantsRequest.current) return;
-      setGrants(res.grants ?? []);
-      setGrantsError(null);
-    } catch (err) {
-      if (request !== grantsRequest.current) return;
-      setGrantsError(errorMessage(err));
-    } finally {
-      if (request === grantsRequest.current) setGrantsLoading(false);
-    }
-  }, []);
-
   useEffect(() => {
     if (mode !== "users") return;
     void loadUsers();
-    void loadGrants();
-  }, [mode, loadUsers, loadGrants]);
+  }, [mode, loadUsers]);
 
   function openUserConfirm(userId: string, action: UserAction) {
-    setConfirmingGrant(null);
     setConfirming({ userId, action });
-  }
-
-  function openGrantConfirm(userId: string, grantId: string, action: GrantAction) {
-    setConfirming(null);
-    setConfirmingGrant({ userId, grantId, action });
   }
 
   async function runUserAction(user: AdminUser, action: UserAction) {
@@ -450,30 +366,6 @@ export function AdminView({ mode = "users" }: { mode?: "users" | "gemini" | "cos
       setRowErrors((prev) => ({ ...prev, [userId]: errorMessage(err) }));
     } finally {
       setBusy((prev) => withoutKey(prev, userId));
-    }
-  }
-
-  async function runGrantAction(grant: AdminGrant, action: GrantAction) {
-    const key = grantKey(grant.userId, grant.id);
-    if (grantBusy.has(key)) return;
-    setConfirmingGrant(null);
-    setGrantBusy((prev) => withKey(prev, key));
-    setGrantErrors((prev) => omitKey(prev, key));
-    try {
-      const body: Record<string, unknown> = {
-        action: GRANT_ACTION_NAME[action],
-        userId: grant.userId,
-        grantId: grant.id,
-      };
-      if (action === "approve") {
-        body.expiresInDays = expiryDays[key] ?? DEFAULT_EXPIRY_DAYS;
-      }
-      await postJson(body);
-      await loadGrants();
-    } catch (err) {
-      setGrantErrors((prev) => ({ ...prev, [key]: errorMessage(err) }));
-    } finally {
-      setGrantBusy((prev) => withoutKey(prev, key));
     }
   }
 
@@ -518,9 +410,6 @@ export function AdminView({ mode = "users" }: { mode?: "users" | "gemini" | "cos
   }
 
   const pendingUsers = users.filter((u) => u.status === "pending");
-  const requestedGrants = grants.filter((g) => g.status === "requested");
-  const issuedGrants = grants.filter((g) => g.status !== "requested");
-
   if (mode === "gemini") {
     return (
       <section>
@@ -748,142 +637,6 @@ export function AdminView({ mode = "users" }: { mode?: "users" | "gemini" | "cos
           )}
         </section>
 
-        {/* 권한 관리 */}
-        <section className="card" aria-labelledby="admin-grants-title">
-          <h3 className="section-title" id="admin-grants-title">
-            권한 관리
-          </h3>
-          {grantsError && <SectionError message={grantsError} />}
-          {grantsLoading && !grantsError && (
-            <p className="meta" role="status">
-              불러오는 중...
-            </p>
-          )}
-
-          {!grantsLoading && (
-            <div className="stack">
-              <div>
-                <h4 className="section-title">신청 대기</h4>
-                {requestedGrants.length === 0 && !grantsError && (
-                  <p className="meta">대기 중인 사용 권한 신청이 없습니다.</p>
-                )}
-                {requestedGrants.map((grant) => {
-                  const key = grantKey(grant.userId, grant.id);
-                  const isBusy = grantBusy.has(key);
-                  const isConfirmingReject =
-                    confirmingGrant?.userId === grant.userId &&
-                    confirmingGrant.grantId === grant.id &&
-                    confirmingGrant.action === "reject";
-                  return (
-                    <div className="grant-row" key={key}>
-                      <div>
-                        <strong>{grant.name}</strong>
-                        <div className="sub">
-                          아이디 {grant.loginId} · 사용 목적 {grant.purpose ?? "-"} · 신청{" "}
-                          {formatKst(grant.requestedAt)}
-                        </div>
-                      </div>
-                      <div className="user-row-actions">
-                        {isConfirmingReject ? (
-                          renderConfirm(
-                            GRANT_CONFIRM_TEXT.reject ?? "",
-                            () => void runGrantAction(grant, "reject"),
-                            () => setConfirmingGrant(null),
-                          )
-                        ) : (
-                          <>
-                            <select
-                              aria-label="만료 기간"
-                              value={expiryDays[key] ?? DEFAULT_EXPIRY_DAYS}
-                              disabled={isBusy}
-                              onChange={(e) => {
-                                const days = Number(e.target.value) as ExpiryDays;
-                                setExpiryDays((prev) => ({ ...prev, [key]: days }));
-                              }}
-                            >
-                              {EXPIRY_CHOICES.map((days) => (
-                                <option key={days} value={days}>
-                                  {days}일
-                                </option>
-                              ))}
-                            </select>
-                            <button
-                              type="button"
-                              className="btn-sm btn-primary"
-                              disabled={isBusy}
-                              onClick={() => void runGrantAction(grant, "approve")}
-                            >
-                              승인
-                            </button>
-                            <button
-                              type="button"
-                              className="btn-sm"
-                              disabled={isBusy}
-                              onClick={() => openGrantConfirm(grant.userId, grant.id, "reject")}
-                            >
-                              거절
-                            </button>
-                          </>
-                        )}
-                      </div>
-                      {grantErrors[key] && <SectionError message={grantErrors[key]} />}
-                    </div>
-                  );
-                })}
-              </div>
-
-              <div>
-                <h4 className="section-title">발급 내역</h4>
-                {issuedGrants.length === 0 && !grantsError && (
-                  <p className="meta">발급된 사용 권한이 없습니다.</p>
-                )}
-                {issuedGrants.map((grant) => {
-                  const key = grantKey(grant.userId, grant.id);
-                  const isBusy = grantBusy.has(key);
-                  const badge = grantBadge(grant);
-                  const canRevoke = grant.status === "approved" && !grant.expired;
-                  const isConfirmingRevoke =
-                    confirmingGrant?.userId === grant.userId &&
-                    confirmingGrant.grantId === grant.id &&
-                    confirmingGrant.action === "revoke";
-                  return (
-                    <div className="grant-row" key={key}>
-                      <div>
-                        <strong>{grant.name}</strong>
-                        <div className="sub">
-                          아이디 {grant.loginId} · 만료일{" "}
-                          {grant.expiresAt ? formatKstDate(grant.expiresAt) : "-"}
-                        </div>
-                      </div>
-                      <span className={badge.className}>{badge.label}</span>
-                      {canRevoke && (
-                        <div className="user-row-actions">
-                          {isConfirmingRevoke ? (
-                            renderConfirm(
-                              GRANT_CONFIRM_TEXT.revoke ?? "",
-                              () => void runGrantAction(grant, "revoke"),
-                              () => setConfirmingGrant(null),
-                            )
-                          ) : (
-                            <button
-                              type="button"
-                              className="btn-sm"
-                              disabled={isBusy}
-                              onClick={() => openGrantConfirm(grant.userId, grant.id, "revoke")}
-                            >
-                              폐기
-                            </button>
-                          )}
-                        </div>
-                      )}
-                      {grantErrors[key] && <SectionError message={grantErrors[key]} />}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </section>
       </div>
     </section>
   );

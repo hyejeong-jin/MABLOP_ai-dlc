@@ -24,7 +24,8 @@ GEMINI_KEY_STATUS = frozenset({"active", "disabled"})
 # intentionally lower than the live format so test fakes can use the same policy
 # without accepting arbitrary whitespace or serialized objects.
 _MIN_KEY_LENGTH = 20
-_KEY_RE = re.compile(r"^AIza[A-Za-z0-9_-]{16,}$")
+# AI Studio now issues "AQ." authentication keys; legacy "AIza" keys are still accepted.
+_KEY_RE = re.compile(r"^(?:AIza[A-Za-z0-9_-]{16,}|AQ\.[A-Za-z0-9_-]{16,})$")
 
 
 def validate_key(value: Any) -> str:
@@ -49,8 +50,9 @@ def validate_action_payload(action: str, body: dict[str, Any]) -> dict[str, Any]
     raise MablopError("bad_request", "unknown Gemini key action")
 
 
-DRAFT_PROVIDERS = frozenset({"bedrock", "gemini"})
-_DEFAULT_GEMINI_MODEL = "gemini-2.0-flash"
+DRAFT_PROVIDERS = frozenset({"bedrock", "gemini", "deepseek"})
+# gemini-2.0/2.5-flash are no longer served to new keys; the alias tracks the current free-tier Flash.
+_DEFAULT_GEMINI_MODEL = "gemini-flash-latest"
 
 
 def draft_model() -> str:
@@ -64,7 +66,7 @@ def validate_draft_provider(value: Any) -> str:
     if value is None or value == "":
         return "bedrock"
     if value not in DRAFT_PROVIDERS:
-        raise MablopError("validation_error", "draftProvider must be bedrock or gemini")
+        raise MablopError("validation_error", "draftProvider must be bedrock, gemini or deepseek")
     return value
 
 
@@ -72,18 +74,26 @@ def gemini_draft_policy() -> dict:
     """Return non-secret policy state used at the Gemini provider boundary."""
     import gemini_key_store
     import usage_meter
+    import provider_policy
     metadata = gemini_key_store.status()
     model = draft_model()
+    limits = provider_policy.quota_limits("gemini")
+    reason = usage_meter.check_provider_quota("gemini", model, limits=limits)
     return {
         "enabled": metadata.get("status") == "active",
         "model": model,
-        "budget": {"maxRequests": 1, "maxEstimatedUsd": 0.0,
-                    "available": usage_meter.provider_budget_available("gemini", model)},
+        # maxRequests: provider calls per draft request (no retry loop); quota: per-user caps.
+        "budget": {"maxRequests": 1, "maxEstimatedUsd": limits.get("monthlyUsd"),
+                    "quota": limits, "available": reason is None, "reason": reason},
     }
 
 
 def fallback_allowed(requested: Any, *, policy: bool | None = None) -> bool:
-    """Require both the request opt-in and server policy for Gemini fallback."""
+    """Require both the request opt-in and server policy before falling back after a *failed* call.
+
+    Quota/unavailability blocks fall back automatically along Provider_Policy (task 5.2); a
+    provider error only falls back when this returns True.
+    """
     import os
     configured = policy if policy is not None else os.environ.get("MABLOP_ALLOW_GEMINI_BEDROCK_FALLBACK", "false").lower() == "true"
     return requested is True and configured

@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { DraftingView } from "./DraftingView";
 import draftingSource from "./DraftingView.tsx?raw"; // raw source for the static SDK check
@@ -20,21 +20,6 @@ vi.mock("../auth/AuthContext", () => ({
   }),
 }));
 
-const GRANT = {
-  id: "g1",
-  status: "approved",
-  purpose: null,
-  requestedAt: "2025-01-01T00:00:00Z",
-  decidedAt: "2025-01-02T00:00:00Z",
-  expiresAt: "2025-02-01T00:00:00Z",
-  expired: false,
-};
-
-async function selectGrant() {
-  await screen.findByRole("option", { name: /^AI 서비스 토큰 사용 권한 · / });
-  fireEvent.change(screen.getByLabelText("AI 서비스 토큰 사용 권한"), { target: { value: "g1" } });
-}
-
 // resizeImage uses canvas (not functional in jsdom) -> stub to a tiny blob.
 beforeEach(() => {
   auth.user = { loginId: "member1", name: "멤버", role: "member" };
@@ -52,16 +37,11 @@ afterEach(() => {
 });
 
 // Wire postJson to walk the 3 backend actions in order; capture their payloads.
-// grant-list-mine (from useGrants) is answered but not captured: it is not a drafting step.
-// get-usage (lite members only) reports 2 of 5 lite drafts used this month.
-function wireApi(grants: unknown[] = [GRANT]) {
+function wireApi() {
   const calls: Record<string, unknown>[] = [];
   const postJson = vi.spyOn(api, "postJson").mockImplementation(async (body) => {
-    if (body.action === "grant-list-mine") return { grants } as never;
     calls.push(body);
     switch (body.action) {
-      case "get-usage":
-        return { liteDrafts: { used: 2, limit: 5 } } as never;
       case "issue-presigned-urls": {
         const files = body.files as { filename: string }[];
         return {
@@ -115,8 +95,6 @@ test("uploads via presigned PUT and sends only keys to the backend", async () =>
 
   const onDraftCreated = vi.fn();
   render(<DraftingView onDraftCreated={onDraftCreated} />);
-  await selectGrant();
-  setItem.mockClear(); // ignore the grant selection write; the draft itself must write nothing
   fireEvent.change(screen.getByLabelText("제목"), { target: { value: "제목" } });
   attach([makeFile("a.jpg"), makeFile("b.jpg")]);
   fireEvent.change(screen.getByLabelText("이미지 설명 1"), {
@@ -141,7 +119,7 @@ test("uploads via presigned PUT and sends only keys to the backend", async () =>
   expect(onDraftCreated).toHaveBeenCalledWith("draft-1");
   // nothing is written to localStorage (no token, no last draft)
   expect(setItem).not.toHaveBeenCalled();
-  expect(localStorage.length).toBe(1); // only the grant selection from before the run
+  expect(localStorage.length).toBe(0);
 
   // backend saw all three actions, in order.
   const actions = calls.map((c) => c.action);
@@ -159,11 +137,8 @@ test("uploads via presigned PUT and sends only keys to the backend", async () =>
     { key: "images/img1.jpg", description: "사용자 설명" },
   ]);
 
-  // Bedrock actions carry the selected grantId; issue-presigned-urls does not
-  const presignCall = calls.find((c) => c.action === "issue-presigned-urls")!;
-  expect(presignCall).not.toHaveProperty("grantId");
-  expect(analyze.grantId).toBe("g1");
-  expect(calls.find((c) => c.action === "generate-draft")!.grantId).toBe("g1");
+  // No request carries a grantId: approved members need no Grant.
+  for (const c of calls) expect(c).not.toHaveProperty("grantId");
 
   // generate-draft carries imageKeys only; nothing in the payload is a File/Blob.
   const gen = calls.find((c) => c.action === "generate-draft")!;
@@ -180,7 +155,6 @@ test("uploads via presigned PUT and sends only keys to the backend", async () =>
 test("generates a draft with no images and renders markdown", async () => {
   const { calls } = wireApi();
   render(<DraftingView />);
-  await selectGrant();
   fireEvent.change(screen.getByLabelText("제목"), { target: { value: "x" } });
   fireEvent.click(screen.getByRole("button", { name: "초안 생성" }));
 
@@ -201,96 +175,37 @@ test("imports no Bedrock/AWS SDK", () => {
 });
 
 // the token field is gone; calls take the body only (api.ts attaches the session token)
-test("renders a grant select and no token field; postJson gets no token argument", async () => {
+test("renders no grant select or token field; postJson gets no token argument", async () => {
   const { postJson } = wireApi();
   render(<DraftingView />);
   expect(screen.queryByLabelText("토큰")).not.toBeInTheDocument();
-  await selectGrant();
+  expect(screen.queryByLabelText("AI 서비스 토큰 사용 권한")).not.toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("제목"), { target: { value: "x" } });
   fireEvent.click(screen.getByRole("button", { name: "초안 생성" }));
   await screen.findByLabelText("초안 결과");
   for (const call of postJson.mock.calls) expect(call).toHaveLength(1);
 });
 
-// Changed for 작업 15.3: a member with a Grant gets the first owned Grant selected by default,
-// so the button is enabled without a manual choice. The button waits only for the Grant list.
-test("member with a Grant: 초안 생성 is enabled with the first Grant selected by default", async () => {
+// Task 6.2: approved members need no Grant, so the button is enabled at once and nothing is requested.
+test("member: 초안 생성 is enabled immediately with no grant or usage request", () => {
   const { calls } = wireApi();
   render(<DraftingView />);
-  const button = screen.getByRole("button", { name: "초안 생성" });
-  expect(button).toBeDisabled(); // grant list still loading
-  await screen.findByRole("option", { name: /^AI 서비스 토큰 사용 권한 · / });
-  await waitFor(() => expect(button).toBeEnabled());
-  expect(screen.getByLabelText("AI 서비스 토큰 사용 권한")).toHaveValue("g1");
+  expect(screen.getByRole("button", { name: "초안 생성" })).toBeEnabled();
+  expect(screen.queryByText(/저품질 초안으로 작성돼요/)).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("AI 서비스 토큰 사용 권한")).not.toBeInTheDocument();
   expect(calls).toHaveLength(0);
 });
 
-// 작업 15.3 (a): no Grant -> lite notice with this month's remaining count; the button stays enabled.
-test("member without a Grant sees the lite notice with this month's remaining count", async () => {
-  const { calls } = wireApi([]);
+test("member: generate-draft carries no grantId and no lite notice appears", async () => {
+  const { calls, postJson } = wireApi();
   render(<DraftingView />);
-  const button = screen.getByRole("button", { name: "초안 생성" });
-  await waitFor(() =>
-    expect(screen.getByText(/저품질 초안으로 작성돼요/)).toHaveTextContent(
-      "AI 서비스 토큰이 없어 저품질 초안으로 작성돼요. 이번 달 남은 횟수: 3회",
-    ),
-  );
-  expect(button).toBeEnabled();
-  expect(calls.map((c) => c.action)).toEqual(["get-usage"]);
-});
-
-// 작업 15.3 (b): a Grant holder sends the first owned grantId without touching the select.
-test("member with Grants sends the first owned grantId by default", async () => {
-  const { calls } = wireApi([GRANT, { ...GRANT, id: "g2" }]);
-  render(<DraftingView />);
-  const select = await screen.findByLabelText("AI 서비스 토큰 사용 권한");
-  await waitFor(() => expect(select).toHaveValue("g1"));
   fireEvent.click(screen.getByRole("button", { name: "초안 생성" }));
   await screen.findByLabelText("초안 결과");
-  expect(calls.find((c) => c.action === "generate-draft")).toHaveProperty("grantId", "g1");
+  expect(calls.find((c) => c.action === "generate-draft")).not.toHaveProperty("grantId");
+  expect(postJson.mock.calls.map((c) => c[0].action)).not.toContain("grant-list-mine");
+  expect(postJson.mock.calls.map((c) => c[0].action)).not.toContain("get-usage");
+  expect(screen.queryByText(/저품질 초안으로 작성돼요/)).not.toBeInTheDocument();
 });
-
-// 작업 15.3 (c): 429 quota_exceeded shows the server message as is, in role=alert.
-test("a 429 quota_exceeded shows the server message in an alert", async () => {
-  const message =
-    "이번 달 저품질 초안 한도를 모두 사용했습니다. 다음 달에 다시 이용하거나 Bedrock 사용 권한을 신청하세요.";
-  const { postJson } = wireApi([]);
-  const base = postJson.getMockImplementation()!;
-  postJson.mockImplementation((async (body: Record<string, unknown>) => {
-    if (body.action === "generate-draft") throw new api.ApiRequestError(429, "quota_exceeded", message);
-    return base(body as never);
-  }) as never);
-  render(<DraftingView />);
-  await waitFor(() => expect(screen.getByText(/저품질 초안으로 작성돼요/)).toHaveTextContent("3회"));
-  fireEvent.click(screen.getByRole("button", { name: "초안 생성" }));
-
-  const alert = await screen.findByRole("alert");
-  expect(alert.textContent).toBe(message);
-  expect(screen.getByText(/저품질 초안으로 작성돼요/)).toHaveTextContent("이번 달 남은 횟수: 0회");
-});
-
-// 작업 15.3: a lite result carries the 저품질 초안 text badge; the request has no grantId.
-test("a lite draft shows the 저품질 초안 badge and the updated remaining count", async () => {
-  const { calls, postJson } = wireApi([]);
-  const base = postJson.getMockImplementation()!;
-  postJson.mockImplementation((async (body: Record<string, unknown>) =>
-    body.action === "generate-draft"
-      ? { draftId: "d-lite", markdown: "# 제목\n\n본문", tier: "lite", liteRemaining: 2 }
-      : base(body as never)) as never);
-  render(<DraftingView />);
-  await waitFor(() => expect(screen.getByText(/저품질 초안으로 작성돼요/)).toHaveTextContent("3회"));
-  fireEvent.click(screen.getByRole("button", { name: "초안 생성" }));
-
-  expect(await screen.findByLabelText("초안 결과")).toBeInTheDocument();
-  expect(screen.getByText("저품질 초안")).toBeInTheDocument();
-  expect(screen.queryByText("고품질 초안")).not.toBeInTheDocument();
-  expect(screen.getByText(/저품질 초안으로 작성돼요/)).toHaveTextContent("이번 달 남은 횟수: 2회");
-  // this override answers generate-draft itself, so read the request from the spy's call log
-  const sent = postJson.mock.calls.map((c) => c[0]).find((b) => b.action === "generate-draft");
-  expect(sent).toHaveProperty("grantId", null);
-  expect(calls.map((c) => c.action)).toContain("get-usage");
-});
-
 // 작업 15.3: a quality result carries the 고품질 초안 text badge.
 test("a quality draft shows the 고품질 초안 badge", async () => {
   const { postJson } = wireApi();
@@ -300,7 +215,6 @@ test("a quality draft shows the 고품질 초안 badge", async () => {
       ? { draftId: "d-q", markdown: "# 제목\n\n본문", tier: "quality" }
       : base(body as never)) as never);
   render(<DraftingView />);
-  await selectGrant();
   fireEvent.click(screen.getByRole("button", { name: "초안 생성" }));
 
   expect(await screen.findByLabelText("초안 결과")).toBeInTheDocument();
@@ -308,7 +222,7 @@ test("a quality draft shows the 고품질 초안 badge", async () => {
   expect(screen.queryByText("저품질 초안")).not.toBeInTheDocument();
 });
 
-// an admin needs no grant: no select, enabled button, no grantId in the body (Req 21.9)
+// an admin has no grant select either and sends no grantId
 test("admin: no grant select, button enabled, generate-draft has no grantId", async () => {
   auth.user = { loginId: "boss", name: "관리자", role: "admin" };
   const { calls } = wireApi();
@@ -321,23 +235,18 @@ test("admin: no grant select, button enabled, generate-draft has no grantId", as
   expect(calls[0]).not.toHaveProperty("grantId");
 });
 
-// 403 forbidden: show the backend message and reload the grant options (Req 21.8)
-test("403 forbidden shows the message and reloads grant options", async () => {
-  const listCalls: number[] = [];
+// a 403 shows the backend message and requests no grant list
+test("403 forbidden shows the backend message without any grant request", async () => {
+  const actionsSeen: string[] = [];
   vi.spyOn(api, "postJson").mockImplementation((async (body: Record<string, unknown>) => {
-    if (body.action === "grant-list-mine") {
-      listCalls.push(1);
-      return { grants: [GRANT] };
-    }
-    throw new api.ApiRequestError(403, "forbidden", "사용 권한이 만료되었습니다.");
+    actionsSeen.push(String(body.action));
+    throw new api.ApiRequestError(403, "forbidden", "계정이 승인되지 않았습니다.");
   }) as never);
   render(<DraftingView />);
-  await selectGrant();
   fireEvent.click(screen.getByRole("button", { name: "초안 생성" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("사용 권한이 만료되었습니다.");
-  await waitFor(() => expect(listCalls.length).toBe(2));
+  expect(await screen.findByRole("alert")).toHaveTextContent("forbidden: 계정이 승인되지 않았습니다.");
+  expect(actionsSeen).not.toContain("grant-list-mine");
 });
-
 test("shows the general-style notice when nothing has been learned yet", async () => {
   const { postJson } = wireApi();
   const base = postJson.getMockImplementation()!;
@@ -347,7 +256,6 @@ test("shows the general-style notice when nothing has been learned yet", async (
       : base(body as never)) as never);
 
   render(<DraftingView />);
-  await selectGrant();
   fireEvent.change(screen.getByLabelText("제목"), { target: { value: "제목" } });
   fireEvent.click(screen.getByRole("button", { name: "초안 생성" }));
 
@@ -355,39 +263,79 @@ test("shows the general-style notice when nothing has been learned yet", async (
   expect(screen.getByText(/일반 문체로 작성되었습니다/)).toBeInTheDocument();
 });
 
-test("sends researchRunId only when selected, never vocIds", async () => {
-  const { calls, postJson } = wireApi();
-  const base = postJson.getMockImplementation()!;
-  postJson.mockImplementation((async (body: Record<string, unknown>) => {
-    if (body.action === "list-research-runs")
-      return { runs: [{ runId: "run-1", status: "completed", requestedAt: "2025-01-01T00:00:00.000Z", keyword: "제주 여행" }, { runId: "run-0", status: "completed", requestedAt: "2024-12-01T00:00:00.000Z" }] } as never;
+const RUNS = [
+  { runId: "run-1", status: "completed", requestedAt: "2025-01-01T00:00:00.000Z", keyword: "제주 여행" },
+  { runId: "run-0", status: "completed", requestedAt: "2024-12-01T00:00:00.000Z" },
+];
+
+function wireRuns() {
+  const wired = wireApi();
+  const base = wired.postJson.getMockImplementation()!;
+  wired.postJson.mockImplementation((async (body: Record<string, unknown>) => {
+    if (body.action === "list-research-runs") return { runs: RUNS } as never;
     return base(body as never);
   }) as never);
-  render(<DraftingView />);
-  await selectGrant();
-  fireEvent.click(screen.getByRole("button", { name: "글 재료 선택하기" }));
-  expect(await screen.findByRole("option", { name: "2025-01-01 09:00 · 제주 여행" })).toBeInTheDocument();
-  expect(screen.getByRole("option", { name: "2024-12-01 09:00 · 키워드 없음(이전 형식)" })).toBeInTheDocument();
-  expect(calls.some((c) => c.action === "list-voc")).toBe(false);
-  expect(screen.queryByRole("group", { name: "목소리함 의견 선택" })).not.toBeInTheDocument();
-  fireEvent.change(screen.getByLabelText("제목"), { target: { value: "t" } });
+  return wired;
+}
+
+async function generate() {
   fireEvent.click(screen.getByRole("button", { name: "초안 생성" }));
   await screen.findByLabelText("초안 결과");
+}
+
+test("sends no researchRunIds when nothing is selected, never vocIds", async () => {
+  const { calls } = wireRuns();
+  render(<DraftingView />);
+  fireEvent.click(screen.getByRole("button", { name: "글 재료 선택하기" }));
+  expect(await screen.findByRole("button", { name: "글 재료 추가: 2025-01-01 09:00 · 제주 여행" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "글 재료 추가: 2024-12-01 09:00 · 키워드 없음(이전 형식)" })).toBeInTheDocument();
+  expect(calls.some((c) => c.action === "list-voc")).toBe(false);
+  await generate();
   const plain = calls.find((c) => c.action === "generate-draft")!;
+  expect(plain).not.toHaveProperty("researchRunIds");
   expect(plain).not.toHaveProperty("researchRunId");
   expect(plain).not.toHaveProperty("vocIds");
 });
 
-test("preselects initialResearchRunId and sends it", async () => {
-  const { calls } = wireApi();
-  render(<DraftingView initialResearchRunId="run-9" />);
-  await selectGrant();
-  fireEvent.click(screen.getByRole("button", { name: "초안 생성" }));
-  await screen.findByLabelText("초안 결과");
-  expect(calls.find((c) => c.action === "generate-draft")).toHaveProperty("researchRunId", "run-9");
+test("+/− builds an ordered, deduped researchRunIds list", async () => {
+  const { calls } = wireRuns();
+  render(<DraftingView />);
+  fireEvent.click(screen.getByRole("button", { name: "글 재료 선택하기" }));
+  const addOld = await screen.findByRole("button", { name: /글 재료 추가: 2024-12-01/ });
+  const addNew = screen.getByRole("button", { name: /글 재료 추가: 2025-01-01/ });
+  fireEvent.click(addOld);
+  fireEvent.click(addNew);
+  fireEvent.click(addOld); // already selected: disabled, no duplicate
+  expect(addOld).toBeDisabled();
+  const picked = screen.getByRole("group", { name: "선택한 글 재료" });
+  expect(picked.querySelectorAll("li")).toHaveLength(2);
+  await generate();
+  expect(calls.find((c) => c.action === "generate-draft")).toHaveProperty("researchRunIds", ["run-0", "run-1"]);
+
+  calls.length = 0;
+  fireEvent.click(screen.getByRole("button", { name: /글 재료 빼기: 2024-12-01/ }));
+  await generate();
+  expect(calls.find((c) => c.action === "generate-draft")).toHaveProperty("researchRunIds", ["run-1"]);
 });
 
-test("initialResearchRunId loads a read-only preview and switching runs swaps it", async () => {
+test("initialResearchRunId is added to the selection and sent as researchRunIds", async () => {
+  const { calls } = wireApi();
+  render(<DraftingView initialResearchRunId="run-9" />);
+  await generate();
+  const sent = calls.find((c) => c.action === "generate-draft")!;
+  expect(sent).toHaveProperty("researchRunIds", ["run-9"]);
+  expect(sent).not.toHaveProperty("researchRunId");
+});
+
+test("controlled selection reports additions to the owner", async () => {
+  wireRuns();
+  const onChange = vi.fn();
+  render(<DraftingView researchRunIds={["run-9"]} onResearchRunIdsChange={onChange} />);
+  fireEvent.click(await screen.findByRole("button", { name: /글 재료 추가: 2025-01-01/ }));
+  expect(onChange).toHaveBeenLastCalledWith(["run-9", "run-1"]);
+});
+
+test("initialResearchRunId loads a read-only preview of the last selected run", async () => {
   const { postJson } = wireApi();
   const base = postJson.getMockImplementation()!;
   const details: Record<string, unknown> = {
@@ -401,31 +349,46 @@ test("initialResearchRunId loads a read-only preview and switching runs swaps it
     },
   };
   postJson.mockImplementation((async (body: Record<string, unknown>) => {
-    if (body.action === "list-research-runs")
-      return { runs: [{ runId: "run-1", status: "completed", requestedAt: "2025-01-01T00:00:00.000Z", keyword: "제주 여행" }] } as never;
+    if (body.action === "list-research-runs") return { runs: [RUNS[0]] } as never;
     if (body.action === "get-research-run") return details[body.runId as string] as never;
     return base(body as never);
   }) as never);
   render(<DraftingView initialResearchRunId="run-9" />);
   expect(await screen.findByText("서울 맛집 개요")).toBeInTheDocument();
   expect(screen.getByText("성수동 카페거리")).toBeInTheDocument();
-  expect(await screen.findByRole("option", { name: "2025-02-03 10:30 · 서울 맛집" })).toBeInTheDocument();
-  fireEvent.change(screen.getByLabelText("수집한 정보"), { target: { value: "run-1" } });
+  expect(await screen.findByText("2025-02-03 10:30 · 서울 맛집")).toBeInTheDocument();
+  fireEvent.click(await screen.findByRole("button", { name: /글 재료 추가: 2025-01-01/ }));
   expect(await screen.findByText("제주 개요")).toBeInTheDocument();
   expect(screen.queryByText("서울 맛집 개요")).not.toBeInTheDocument();
 });
 
-test("sends pasted material only when it is filled in", async () => {
+test("has no pasted-material input and never sends materialText", async () => {
   const { calls } = wireApi();
   render(<DraftingView />);
-  await selectGrant();
-  fireEvent.click(screen.getByRole("button", { name: "초안 생성" }));
-  await screen.findByLabelText("초안 결과");
+  expect(screen.queryByLabelText(/붙여넣을 재료/)).not.toBeInTheDocument();
+  await generate();
   expect(calls.find((c) => c.action === "generate-draft")).not.toHaveProperty("materialText");
+  expect(draftingSource).not.toContain("materialText");
+});
 
-  calls.length = 0;
-  fireEvent.change(screen.getByLabelText(/붙여넣을 재료/), { target: { value: "  구글 AI 개요 내용  " } });
-  fireEvent.click(screen.getByRole("button", { name: "초안 생성" }));
-  await screen.findByLabelText("초안 결과");
-  expect(calls.find((c) => c.action === "generate-draft")).toHaveProperty("materialText", "구글 AI 개요 내용");
+test("shows how many selected runs the server excluded", async () => {
+  const { postJson } = wireApi();
+  const base = postJson.getMockImplementation()!;
+  postJson.mockImplementation((async (body: Record<string, unknown>) =>
+    body.action === "generate-draft"
+      ? { draftId: "d", markdown: "# t", excludedResearchRuns: [{ runId: "run-9", reason: "not_found", retryable: false }] }
+      : base(body as never)) as never);
+  render(<DraftingView initialResearchRunId="run-9" />);
+  await generate();
+  expect(screen.getByText(/사용하지 못한 글 재료 1건/)).toBeInTheDocument();
+  expect(screen.queryByText(/글 재료 출처/)).not.toBeInTheDocument();
+});
+
+test("addResearchRunId (used by App for onUseInDraft) appends in order, dedupes and caps", async () => {
+  const { addResearchRunId, MAX_RESEARCH_RUNS } = await import("./DraftingView");
+  expect(addResearchRunId(["a"], "b")).toEqual(["a", "b"]);
+  const same = ["a", "b"];
+  expect(addResearchRunId(same, "a")).toBe(same);
+  const full = Array.from({ length: MAX_RESEARCH_RUNS }, (_, i) => `r${i}`);
+  expect(addResearchRunId(full, "x")).toBe(full);
 });

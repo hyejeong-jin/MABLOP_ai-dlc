@@ -103,6 +103,199 @@ export async function postJson<TResponse>(
   return data as TResponse;
 }
 
+// --- Draft streaming client (task 3.3; Req 4.1-4.6, 12.1, 12.4) ---------------------------------
+// A separate Function URL (VITE_MABLOP_STREAM_URL) serves stream-draft as NDJSON events. Streaming
+// is used only when that URL exists AND its capability answer says streaming is on; otherwise, or
+// when the endpoint cannot be reached before any event, the caller's synchronous request runs.
+// The saved Markdown from the completed event always replaces the text assembled from deltas.
+const STREAM_URL = import.meta.env.VITE_MABLOP_STREAM_URL ?? "";
+
+export interface StreamCapabilities {
+  streaming: boolean;
+}
+
+export type DraftStreamOutcome =
+  | {
+      kind: "completed";
+      draft: DraftResponse;
+      /** true when deltas were delivered progressively; false for a sync/replayed result */
+      streamed: boolean;
+      /** "completed_with_fallback": the stream broke but the saved result was delivered instead */
+      status: "completed" | "completed_with_fallback";
+    }
+  | { kind: "interrupted"; retryable: boolean; reason: string; lastSeq: number };
+
+export interface DraftStreamHandlers {
+  onDelta?: (text: string, seq: number) => void;
+}
+
+let capabilityCache: Promise<StreamCapabilities> | null = null;
+
+export function resetStreamCapabilities(): void {
+  capabilityCache = null;
+}
+
+function streamHeaders(): Record<string, string> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const session = readSession();
+  if (session) headers[TOKEN_HEADER] = session.token;
+  return headers;
+}
+
+/** Ask the streaming endpoint what it supports. Any failure means "not supported". Cached per page. */
+export function getStreamCapabilities(): Promise<StreamCapabilities> {
+  if (!STREAM_URL) return Promise.resolve({ streaming: false });
+  if (!capabilityCache) {
+    capabilityCache = (async () => {
+      try {
+        const res = await fetch(STREAM_URL, {
+          method: "POST",
+          headers: streamHeaders(),
+          body: JSON.stringify({ action: "stream-capabilities" }),
+        });
+        if (!res.ok) return { streaming: false };
+        const data = (await res.json()) as { streaming?: boolean; protocol?: string };
+        return { streaming: data.streaming === true && data.protocol === "ndjson-v1" };
+      } catch {
+        return { streaming: false };
+      }
+    })();
+  }
+  return capabilityCache;
+}
+
+export function newRequestId(): string {
+  const rand =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID().replace(/-/g, "")
+      : Math.random().toString(36).slice(2) + Date.now().toString(36);
+  return `req-${rand}`.slice(0, 64);
+}
+
+async function* readNdjson(res: Response): AsyncGenerator<Record<string, unknown>> {
+  const emit = (line: string) => JSON.parse(line) as Record<string, unknown>;
+  if (res.body && typeof res.body.getReader === "function") {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let nl = buffer.indexOf("\n");
+      while (nl >= 0) {
+        const line = buffer.slice(0, nl).trim();
+        buffer = buffer.slice(nl + 1);
+        if (line) yield emit(line);
+        nl = buffer.indexOf("\n");
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) yield emit(buffer.trim());
+    return;
+  }
+  for (const line of (await res.text()).split("\n")) if (line.trim()) yield emit(line.trim());
+}
+
+const STREAM_UNAVAILABLE_STATUS = new Set([404, 405, 501, 503]);
+
+async function postStream(body: Record<string, unknown>): Promise<Response> {
+  let res: Response;
+  try {
+    res = await fetch(STREAM_URL, { method: "POST", headers: streamHeaders(), body: JSON.stringify(body) });
+  } catch {
+    throw new ApiRequestError(0, "network", NETWORK_ERROR_MESSAGE);
+  }
+  if (res.ok) return res;
+  const data = (await res.json().catch(() => null)) as { error?: ApiError } | null;
+  if (res.status === 401) {
+    clearSession();
+    try {
+      unauthorizedHandler?.();
+    } catch {
+      // A failing callback must not hide the 401.
+    }
+    throw new ApiRequestError(401, data?.error?.code ?? "unauthorized", SESSION_EXPIRED_MESSAGE);
+  }
+  throw new ApiRequestError(res.status, data?.error?.code ?? "unknown", data?.error?.message ?? fallbackMessage(res.status));
+}
+
+function toOutcome(event: Record<string, unknown>, streamed: boolean): DraftStreamOutcome | null {
+  if (event.event === "draft.completed") {
+    const result = event.result as DraftResponse;
+    const status = event.status === "completed_with_fallback" ? "completed_with_fallback" : "completed";
+    return { kind: "completed", draft: result, streamed: streamed && status === "completed", status };
+  }
+  if (event.event === "draft.interrupted") {
+    return {
+      kind: "interrupted",
+      retryable: event.retryable !== false,
+      reason: typeof event.reason === "string" ? event.reason : "stream_interrupted",
+      lastSeq: typeof event.lastSeq === "number" ? event.lastSeq : 0,
+    };
+  }
+  return null;
+}
+
+/**
+ * Generate a draft, streaming when both sides support it and falling back to `sync` otherwise.
+ * `body` is the generate-draft request (without `action`); `sync` performs the unchanged
+ * synchronous generate-draft call. A repeated `requestId` re-delivers a saved result.
+ */
+export async function generateDraftStreaming(
+  body: Record<string, unknown>,
+  sync: () => Promise<DraftResponse>,
+  handlers: DraftStreamHandlers = {},
+  requestId: string = newRequestId(),
+): Promise<DraftStreamOutcome> {
+  const syncOutcome = async (): Promise<DraftStreamOutcome> => ({
+    kind: "completed",
+    draft: await sync(),
+    streamed: false,
+    status: "completed",
+  });
+  if (!(await getStreamCapabilities()).streaming) return syncOutcome();
+
+  const request = { ...body, action: "stream-draft", requestId, stream: true };
+  let res: Response;
+  try {
+    res = await postStream(request);
+  } catch (err) {
+    if (err instanceof ApiRequestError && (err.status === 0 || STREAM_UNAVAILABLE_STATUS.has(err.status))) {
+      return syncOutcome(); // Function URL unavailable before any event: deterministic sync fallback
+    }
+    throw err;
+  }
+
+  let lastSeq = 0;
+  try {
+    for await (const event of readNdjson(res)) {
+      if (event.event === "draft.delta" && typeof event.text === "string") {
+        lastSeq = typeof event.seq === "number" ? event.seq : lastSeq + 1;
+        handlers.onDelta?.(event.text, lastSeq);
+        continue;
+      }
+      const outcome = toOutcome(event, true);
+      if (outcome) return outcome;
+    }
+  } catch {
+    // connection cut mid-stream: fall through to the saved-result lookup below
+  }
+
+  // The stream ended without a terminal event. Ask for the saved result of the same request id.
+  try {
+    const replay = await postStream(request);
+    for await (const event of readNdjson(replay)) {
+      const outcome = toOutcome(event, false);
+      if (outcome?.kind === "completed") return { ...outcome, status: "completed_with_fallback", streamed: false };
+      if (outcome) return outcome;
+    }
+  } catch {
+    // no saved result reachable
+  }
+  return { kind: "interrupted", retryable: true, reason: "stream_cut", lastSeq };
+}
+
 // Shared action names and response contracts for user-owned feature APIs.
 // The backend derives ownership from the verified Session_Token userId; any
 // identity-like fields sent by a caller are ignored for authorization and keys.
@@ -305,7 +498,17 @@ export interface ResearchRunRequest {
   budget?: ResearchBudget;
 }
 
-export interface ResearchRunResult {
+export type ResearchStage = "preparing" | "searching" | "collecting_sources" | "summarizing" | "saving";
+export type ResearchTerminalStatus = "completed" | "partial" | "budget_exhausted" | "failed";
+
+/** Additive progress fields; absent on older runs and cache hits. */
+export interface ResearchProgressFields {
+  stage?: ResearchStage | string | null;
+  terminalStatus?: ResearchTerminalStatus | string | null;
+  progressVersion?: number;
+}
+
+export interface ResearchRunResult extends ResearchProgressFields {
   runId: string;
   status: ResearchStatus | string;
   summary?: ResearchSummaryData;
@@ -318,7 +521,7 @@ export interface ResearchRunResult {
   cacheExpiresAt?: string | null;
 }
 
-export interface ResearchRunSummary {
+export interface ResearchRunSummary extends ResearchProgressFields {
   runId: string;
   status: ResearchStatus | string;
   requestedAt?: string;
@@ -328,7 +531,7 @@ export interface ResearchRunSummary {
   usage?: ResearchUsage;
 }
 
-export const runResearch = (input: ResearchRunRequest & { grantId?: string }) =>
+export const runResearch = (input: ResearchRunRequest) =>
   postJson<ResearchRunResult>({ action: "run-research", ...input });
 export const getResearchRun = (runId: string) =>
   postJson<{ run: ResearchRunSummary; summary: ResearchSummaryData; sources: ResearchRunSource[] }>({
@@ -356,9 +559,18 @@ export interface DraftProvenanceSegment {
   sourceIds?: string[];
 }
 
+// A selected research run the server could not use (reason is a short code such as not_found).
+export interface ExcludedResearchRun {
+  runId: string;
+  reason: string;
+  retryable: boolean;
+}
+
 export interface DraftProvenance {
   draftId?: string;
   researchRunId?: string | null;
+  researchRunIds?: string[];
+  excludedResearchRuns?: ExcludedResearchRun[];
   researchStatus?: string;
   sources?: DraftProvenanceSource[];
   vocIds?: string[];
@@ -368,7 +580,7 @@ export interface DraftProvenance {
 }
 
 // --- Draft tier (Req 15.1, 15.2) ---------------------------------------------
-// The server decides the tier: a verified grantId gives "quality", no grantId gives "lite".
+// The server decides the tier: every approved member gets "quality". "lite" stays only for old drafts.
 export type DraftTier = "quality" | "lite";
 
 export type DraftProvider = "bedrock" | "gemini";
@@ -380,6 +592,8 @@ export interface DraftResponse {
   topK?: number;
   generalStyle?: boolean;
   provenance?: DraftProvenance;
+  researchRunIds?: string[];
+  excludedResearchRuns?: ExcludedResearchRun[];
   tier?: DraftTier;
   provider?: DraftProvider;
   liteRemaining?: number;
@@ -460,3 +674,112 @@ export const getAdminCostSummary = (month: string) =>
   postJson<AdminCostSummary>({ action: "admin-cost-summary", month });
 
 export const IGNORED_IDENTITY_FIELDS = ["userId", "loginId", "s3Key", "key", "userPrefix"] as const;
+
+// --- Draft_Session chat client (task 4.3; Req 6.1-6.9, 12.3, 12.4) -----------------------------
+export interface DraftSessionSummary {
+  sessionId: string;
+  draftId: string;
+  title?: string | null;
+  status?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  latestTurnNo?: number;
+}
+
+export interface ChatTurn {
+  sessionId?: string;
+  turnNo: number;
+  clientTurnId?: string;
+  userMessage: string;
+  assistantMessage: string;
+  status?: string;
+  createdAt?: string;
+}
+
+export interface DraftSessionSnapshot {
+  session: DraftSessionSummary;
+  turns: ChatTurn[];
+  markdown: string;
+  provenanceSourceIds?: string[];
+}
+
+export interface ChatTurnResponse {
+  session: DraftSessionSummary;
+  turn: ChatTurn;
+  markdown: string;
+  replayed?: boolean;
+}
+
+export type ChatStreamOutcome =
+  | { kind: "completed"; result: ChatTurnResponse; streamed: boolean; status: "completed" | "completed_with_fallback" }
+  | { kind: "interrupted"; retryable: boolean; reason: string; lastSeq: number };
+
+function toChatOutcome(event: Record<string, unknown>, streamed: boolean): ChatStreamOutcome | null {
+  if (event.event === "chat.completed") {
+    const status = event.status === "completed_with_fallback" ? "completed_with_fallback" : "completed";
+    return { kind: "completed", result: event.result as ChatTurnResponse, streamed: streamed && status === "completed", status };
+  }
+  if (event.event === "chat.interrupted") {
+    return {
+      kind: "interrupted",
+      retryable: event.retryable !== false,
+      reason: typeof event.reason === "string" ? event.reason : "stream_interrupted",
+      lastSeq: typeof event.lastSeq === "number" ? event.lastSeq : 0,
+    };
+  }
+  return null;
+}
+
+/**
+ * Send one chat turn, streaming when both sides support it and using `sync` (send-chat-turn) otherwise.
+ * `body` carries sessionId, message, clientTurnId (also used as requestId, so a repeat is idempotent).
+ */
+export async function sendChatTurnStreaming(
+  body: Record<string, unknown> & { clientTurnId: string },
+  sync: () => Promise<ChatTurnResponse>,
+  handlers: DraftStreamHandlers = {},
+): Promise<ChatStreamOutcome> {
+  const syncOutcome = async (): Promise<ChatStreamOutcome> => ({
+    kind: "completed",
+    result: await sync(),
+    streamed: false,
+    status: "completed",
+  });
+  if (!(await getStreamCapabilities()).streaming) return syncOutcome();
+
+  const request = { ...body, action: "stream-chat-turn", requestId: body.clientTurnId, stream: true };
+  let res: Response;
+  try {
+    res = await postStream(request);
+  } catch (err) {
+    if (err instanceof ApiRequestError && (err.status === 0 || STREAM_UNAVAILABLE_STATUS.has(err.status))) {
+      return syncOutcome();
+    }
+    throw err;
+  }
+  let lastSeq = 0;
+  try {
+    for await (const event of readNdjson(res)) {
+      if (event.event === "chat.delta" && typeof event.text === "string") {
+        lastSeq = typeof event.seq === "number" ? event.seq : lastSeq + 1;
+        handlers.onDelta?.(event.text, lastSeq);
+        continue;
+      }
+      const outcome = toChatOutcome(event, true);
+      if (outcome) return outcome;
+    }
+  } catch {
+    // cut mid-stream: look for the saved result below
+  }
+  try {
+    const replay = await postStream(request);
+    for await (const event of readNdjson(replay)) {
+      const outcome = toChatOutcome(event, false);
+      if (outcome?.kind === "completed") return { ...outcome, status: "completed_with_fallback", streamed: false };
+      if (outcome) return outcome;
+    }
+  } catch {
+    // no saved result reachable
+  }
+  return { kind: "interrupted", retryable: true, reason: "stream_cut", lastSeq };
+}

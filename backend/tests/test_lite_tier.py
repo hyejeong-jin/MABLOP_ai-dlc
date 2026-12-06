@@ -1,4 +1,4 @@
-"""Lite tier for generate-draft (Req 15.1, 15.2 of voice-box-content-research-branding).
+﻿"""Lite tier for generate-draft (Req 15.1, 15.2 of voice-box-content-research-branding).
 
 A member who names no Grant may generate drafts on the lite model, up to a monthly quota
 (MABLOP_LITE_MONTHLY_LIMIT, default 5). Grant holders and admins get the quality model and never touch
@@ -112,99 +112,32 @@ def _ctx(action, user_id, role="member"):
 
 
 # --- tier decision (access_controller.authorize) ----------------------------------------------
+# Task 6.1: Grants no longer gate or select the tier. Every approved account uses the quality tier;
+# the lite quota code in usage_meter/drafting_engine stays compatible but is not selected here.
 
 
-def test_member_draft_without_grant_id_is_lite_and_not_rejected(s3_bucket):
-    ctx = access_controller.authorize(_ctx("generate-draft", ACTING_USER_ID), {"imageKeys": []})
-    assert ctx.tier == TIER_LITE
-
-
-def test_null_grant_id_is_lite(s3_bucket):
-    """The browser sends grantId null when a member has no selected Grant."""
-    ctx = access_controller.authorize(_ctx("generate-draft", ACTING_USER_ID), {"grantId": None})
-    assert ctx.tier == TIER_LITE
-
-
-def test_verified_grant_id_is_quality(create_user):
-    member = create_user("grant-holder")
-    grant_id = _approved_grant(member["userId"])
-    ctx = access_controller.authorize(_ctx("generate-draft", member["userId"]), {"grantId": grant_id})
-    assert ctx.tier == TIER_QUALITY
-
-
-def test_unknown_grant_id_is_forbidden_not_downgraded_to_lite(s3_bucket):
-    with pytest.raises(MablopError) as info:
-        access_controller.authorize(_ctx("generate-draft", ACTING_USER_ID), {"grantId": "g_ffffffffffffffff"})
-    assert (info.value.code, info.value.status, info.value.message) == ("forbidden", 403, GRANT_REQUIRED)
-
-
-def test_another_users_grant_cannot_raise_the_tier(create_user):
-    owner = create_user("grant-owner")
-    attacker = create_user("grant-attacker")
-    grant_id = _approved_grant(owner["userId"])
-    with pytest.raises(MablopError) as info:
-        access_controller.authorize(_ctx("generate-draft", attacker["userId"]), {"grantId": grant_id})
-    assert info.value.code == "forbidden"
-
-
-def test_body_tier_field_is_ignored_in_both_directions(create_user):
-    member = create_user("tier-field")
-    grant_id = _approved_grant(member["userId"])
-    # a client asking for quality without a grant stays lite
-    assert access_controller.authorize(
-        _ctx("generate-draft", member["userId"]), {"tier": "quality"}
-    ).tier == TIER_LITE
-    # a client asking for lite with a valid grant is still quality, decided by the grant
-    assert access_controller.authorize(
-        _ctx("generate-draft", member["userId"]), {"tier": "lite", "grantId": grant_id}
-    ).tier == TIER_QUALITY
-
-
-def test_admin_draft_is_quality_without_any_grant(s3_bucket):
-    ctx = access_controller.authorize(_ctx("generate-draft", ACTING_USER_ID, role="admin"), {})
-    assert ctx.tier == TIER_QUALITY
-
-
-@pytest.mark.parametrize(
-    "action, body",
-    [
-        ("learn-style", {}),
-        ("analyze-images", {}),
-        ("rebuild-from-stored", {}),
-        ("run-research", {}),
-        ("get-result", {"kind": "learn"}),
-    ],
-)
-def test_other_bedrock_actions_still_require_a_grant(create_user, action, body):
-    member = create_user("still-gated")
-    with pytest.raises(MablopError) as info:
-        access_controller.authorize(_ctx(action, member["userId"]), body)
-    assert (info.value.code, info.value.message) == ("forbidden", GRANT_REQUIRED)
-
-
-def test_get_result_draft_still_needs_no_grant(s3_bucket):
-    ctx = access_controller.authorize(_ctx("get-result", ACTING_USER_ID), {"kind": "draft", "id": "d1"})
+@pytest.mark.parametrize("body", [{}, {"grantId": None}, {"grantId": "g_ffffffffffffffff"}, {"tier": "lite"}])
+@pytest.mark.parametrize("role", ["member", "admin"])
+def test_authorize_always_returns_quality_tier(s3_bucket, body, role):
+    ctx = access_controller.authorize(_ctx("generate-draft", ACTING_USER_ID, role=role), body)
     assert ctx.tier == TIER_QUALITY
 
 
 # --- handler contract ---------------------------------------------------------------------------
 
 
-def test_lite_draft_response_contract_and_model(h, fake_bedrock, member):
+def test_member_draft_without_grant_uses_quality_model_and_omits_lite_remaining(h, fake_bedrock, member):
     status, body = _send(h, member.token, _draft_body())
 
     assert status == 200
-    assert body["tier"] == "lite"
-    assert body["liteRemaining"] == LIMIT - 1
-    assert body["draftId"] and body["markdown"] and body["draftKey"]
-    assert fake_bedrock["models"] == [LITE_MODEL]
+    assert body["tier"] == "quality"
+    assert "liteRemaining" not in body
+    assert fake_bedrock["models"] == [QUALITY_MODEL]
     assert len(_draft_objects(member.user_id)) == 1
 
 
-def test_quality_draft_uses_quality_model_and_omits_lite_remaining(h, fake_bedrock, member):
-    grant_id = _approved_grant(member.user_id)
-
-    status, body = _send(h, member.token, _draft_body(grantId=grant_id))
+def test_body_grant_id_and_tier_are_ignored(h, fake_bedrock, member):
+    status, body = _send(h, member.token, _draft_body(tier="lite", grantId="g_ffffffffffffffff", liteRemaining=99))
 
     assert status == 200
     assert body["tier"] == "quality"
@@ -212,75 +145,12 @@ def test_quality_draft_uses_quality_model_and_omits_lite_remaining(h, fake_bedro
     assert fake_bedrock["models"] == [QUALITY_MODEL]
 
 
-def test_lite_quota_blocks_the_draft_over_the_limit_before_any_model_call(h, fake_bedrock, member):
-    for _ in range(LIMIT):
-        assert _send(h, member.token, _draft_body())[0] == 200
-
-    status, body = _send(h, member.token, _draft_body())
-
-    assert status == 429
-    assert body == {"error": {"code": "quota_exceeded", "message": QUOTA_MESSAGE}}
-    assert fake_bedrock["models"] == [LITE_MODEL] * LIMIT
-    assert len(_draft_objects(member.user_id)) == LIMIT
-
-
-def test_quality_draft_is_not_limited_after_lite_quota_is_used_up(h, fake_bedrock, member):
-    for _ in range(LIMIT):
-        _send(h, member.token, _draft_body())
-    assert _send(h, member.token, _draft_body())[0] == 429
-
-    grant_id = _approved_grant(member.user_id)
-    status, body = _send(h, member.token, _draft_body(grantId=grant_id))
-
-    assert status == 200 and body["tier"] == "quality"
-    assert fake_bedrock["models"][-1] == QUALITY_MODEL
-
-
-def test_quality_draft_never_increments_the_lite_counter(h, fake_bedrock, member):
-    grant_id = _approved_grant(member.user_id)
+def test_quality_drafts_never_touch_the_lite_counter(h, fake_bedrock, member):
     for _ in range(LIMIT + 1):
-        assert _send(h, member.token, _draft_body(grantId=grant_id))[0] == 200
+        assert _send(h, member.token, _draft_body())[0] == 200
 
     _, usage = _send(h, member.token, {"action": "get-usage"})
     assert usage["liteDrafts"] == {"used": 0, "limit": LIMIT}
-
-
-def test_zero_limit_disables_lite_drafts(h, fake_bedrock, member, monkeypatch):
-    monkeypatch.setenv("MABLOP_LITE_MONTHLY_LIMIT", "0")
-
-    status, body = _send(h, member.token, _draft_body())
-
-    assert status == 429 and body["error"]["code"] == "quota_exceeded"
-    assert fake_bedrock["models"] == []
-
-
-def test_lite_quota_is_per_user(h, fake_bedrock, member, other_member):
-    for _ in range(LIMIT):
-        _send(h, member.token, _draft_body())
-    assert _send(h, member.token, _draft_body())[0] == 429
-
-    status, body = _send(h, other_member.token, _draft_body())
-
-    assert status == 200
-    assert body["liteRemaining"] == LIMIT - 1
-
-
-def test_client_cannot_inject_tier_or_remaining_count(h, fake_bedrock, member):
-    status, body = _send(h, member.token, _draft_body(tier="quality", liteRemaining=99))
-
-    assert status == 200
-    assert body["tier"] == "lite"
-    assert body["liteRemaining"] == LIMIT - 1
-    assert fake_bedrock["models"] == [LITE_MODEL]
-
-
-def test_client_cannot_name_quality_with_a_grant_it_does_not_hold(h, fake_bedrock, member):
-    status, body = _send(h, member.token, _draft_body(tier="quality", grantId="g_ffffffffffffffff"))
-
-    assert status == 403
-    assert body["error"]["message"] == GRANT_REQUIRED
-    assert fake_bedrock["models"] == []
-
 
 # --- usage_meter: quota arithmetic, month boundary, refund, persistence --------------------------
 
@@ -321,12 +191,12 @@ def test_lite_counter_keeps_models_activity_and_research_fields(env, s3_bucket):
 
 
 def test_get_usage_reports_lite_draft_counts(h, fake_bedrock, member):
-    _send(h, member.token, _draft_body())
+    usage_meter.reserve_lite_draft(now=time.time())
 
     status, usage = _send(h, member.token, {"action": "get-usage"})
 
     assert status == 200
-    assert usage["liteDrafts"] == {"used": 1, "limit": LIMIT}
+    assert usage["liteDrafts"]["limit"] == LIMIT
     assert {"models", "activity", "research", "totalUsd", "resetAt"} <= set(usage)
 
 

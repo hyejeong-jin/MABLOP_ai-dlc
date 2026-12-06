@@ -79,7 +79,7 @@ def test_research_and_style_are_in_separate_areas(de, monkeypatch):
     cap = _patch(de, monkeypatch, [STYLE_CHUNK])
 
     result = de.generate_draft({
-        "title": "t", "researchRunId": RUN_ID, "vocIds": [voc["vocId"]],
+        "title": "t", "researchRunIds": [RUN_ID], "vocIds": [voc["vocId"]],
     })
     prompt = cap["prompt"]
     research = _block(prompt, "RESEARCH_CONTEXT")
@@ -100,7 +100,7 @@ def test_research_is_not_persisted_to_style_areas(de, monkeypatch):
     _seed_research()
     cap = _patch(de, monkeypatch, [STYLE_CHUNK])
     before = {k["key"] for k in s3store.list_keys("")}
-    de.generate_draft({"title": "t", "researchRunId": RUN_ID})
+    de.generate_draft({"title": "t", "researchRunIds": [RUN_ID]})
     new = {k["key"] for k in s3store.list_keys("")} - before
     assert cap["prompt"]
     for key in new:
@@ -133,16 +133,16 @@ def test_other_users_research_is_not_found(de, monkeypatch, other_user_id):
     with user_scope.bind(other_user_id):
         _seed_research()
     _patch(de, monkeypatch, [])
-    with pytest.raises(MablopError) as info:
-        de.generate_draft({"title": "t", "researchRunId": RUN_ID})
-    assert info.value.code == "not_found"
+    result = de.generate_draft({"title": "t", "researchRunIds": [RUN_ID]})
+    assert result["excludedResearchRuns"] == [{"runId": RUN_ID, "reason": "not_found", "retryable": False}]
+    assert "provenance" not in result
     with pytest.raises(MablopError):
         de.generate_draft({"title": "t", "infoSourceIds": [SRC_ID]})
 
 
 def test_invalid_id_lists_rejected_before_generation(de, monkeypatch):
     cap = _patch(de, monkeypatch, [])
-    for bad in ({"vocIds": "voc_x"}, {"infoSourceIds": [1]}, {"researchRunId": ""}):
+    for bad in ({"vocIds": "voc_x"}, {"infoSourceIds": [1]}, {"researchRunIds": [""]}):
         with pytest.raises(MablopError) as info:
             de.generate_draft({"title": "t", **bad})
         assert info.value.code == "bad_request"

@@ -1,4 +1,4 @@
-"""Unit tests for access_controller.check_request: the authentication pipeline.
+﻿"""Unit tests for access_controller.check_request: the authentication pipeline.
 
 Covers the exempt-action set, the check order (body length, rate, 401), the Bootstrap_Token
 check running before any field validation, 401 for unknown actions without a token, the single
@@ -274,7 +274,7 @@ def test_empty_bucket_without_admin_accepts_only_exempt_actions(
     unknown_user_token = make_session_token(other_user_id, NOW_MS)
     others = sorted(
         access_controller.ADMIN_ONLY_ACTIONS
-        | access_controller.BEDROCK_ACTIONS
+        | {"learn-style", "generate-draft", "run-research", "send-chat-turn", "get-result"}
         | {"get-me", "change-password", "list-drafts", "delete-draft", "no-such-action"}
     )
     for action in others:
@@ -293,7 +293,7 @@ def test_bootstrap_token_is_rejected_for_every_other_action(env, high_rate, boot
     create_user(LOGIN_ID, role="admin", now_ms=NOW_MS)
     others = sorted(
         access_controller.ADMIN_ONLY_ACTIONS
-        | access_controller.BEDROCK_ACTIONS
+        | {"learn-style", "generate-draft", "run-research", "send-chat-turn", "get-result"}
         | {"get-me", "change-password", "list-drafts", "delete-draft", "no-such-action"}
     )
 

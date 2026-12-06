@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+﻿import { useEffect, useRef, useState } from "react";
 import { Bell, BookOpen, CircleHelp, FileText, LogOut, Mic, Moon, PenLine, Search, ShieldCheck, Sun, User } from "lucide-react";
 import { AuthProvider, useAuth } from "./auth/AuthContext";
 import { LoginView } from "./views/LoginView";
 import { StyleLearningView } from "./views/StyleLearningView";
-import { DraftingView } from "./views/DraftingView";
+import { DraftingView, addResearchRunId } from "./views/DraftingView";
 import { ResultView } from "./views/ResultView";
 import { ProfileView } from "./views/ProfileView";
 import { ResearchView } from "./views/ResearchView";
@@ -21,7 +21,7 @@ const MEMBER_TABS: { id: View; label: string; Icon: typeof BookOpen; ariaLabel?:
   { id: "style", label: "스타일 학습", Icon: BookOpen },
   { id: "research", label: "글 재료 수집", Icon: Search },
   { id: "draft", label: "초안 작성", Icon: PenLine },
-  { id: "result", label: "결과", Icon: FileText },
+  { id: "result", label: "본문 디벨롭하기", Icon: FileText },
   { id: "voice", label: "사용자의 목소리함", Icon: Mic },
   { id: "profile", label: "마이페이지", Icon: User },
 ];
@@ -76,8 +76,8 @@ function Shell() {
   const account = usePopover();
   // Draft just generated; ResultView selects it once, then clears it (Req 23.5).
   const [latestDraftId, setLatestDraftId] = useState<string | null>(null);
-  // Research run chosen in 글 재료 수집; DraftingView receives it as its starting material.
-  const [researchRunId, setResearchRunId] = useState<string | undefined>();
+  // Research runs chosen as 글 재료 (order kept, deduped); kept here so tab switches keep the selection.
+  const [researchRunIds, setResearchRunIds] = useState<string[]>([]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = dark ? "dark" : "light";
@@ -91,6 +91,8 @@ function Shell() {
     if (isAdmin && !String(view).startsWith("admin-")) setView("admin-users");
     if (!isAdmin && String(view).startsWith("admin-")) setView("research");
   }, [isAdmin, view]);
+  // Render only views the role may see, even before the effect above corrects stale state.
+  const visible: View | null = tabs.some((t) => t.id === view) ? view : null;
   const initials = (loginId || "?").slice(0, 2).toUpperCase();
   // The welcome popup is the first-time guide; later opens via "?" show the plain manual.
   const [welcomeOpen, setWelcomeOpen] = useState(welcome);
@@ -163,25 +165,25 @@ function Shell() {
       </nav>
 
       <main className="view">
-        {view === "style" && <StyleLearningView />}
-        {view === "research" && (
+        {visible === "style" && <StyleLearningView />}
+        {visible === "research" && (
           <ResearchView
             onUseInDraft={(runId) => {
-              setResearchRunId(runId);
+              setResearchRunIds((cur) => addResearchRunId(cur, runId));
               setView("draft");
             }}
           />
         )}
-        {view === "draft" && <DraftingView onDraftCreated={setLatestDraftId} initialResearchRunId={researchRunId} />}
-        {view === "result" && (
+        {visible === "draft" && <DraftingView onDraftCreated={setLatestDraftId} researchRunIds={researchRunIds} onResearchRunIdsChange={setResearchRunIds} />}
+        {visible === "result" && (
           <ResultView focusDraftId={latestDraftId} onFocusHandled={() => setLatestDraftId(null)} />
         )}
-        {view === "voice" && <VoiceBoxView />}
-        {view === "profile" && <ProfileView />}
-        {view === "admin-users" && isAdmin && <AdminView mode="users" />}
-        {view === "admin-gemini" && isAdmin && <AdminView mode="gemini" />}
-        {view === "admin-voc" && isAdmin && <VoiceBoxView />}
-        {view === "admin-cost" && isAdmin && <AdminView mode="cost" />}
+        {visible === "voice" && <VoiceBoxView />}
+        {visible === "profile" && <ProfileView />}
+        {visible === "admin-users" && isAdmin && <AdminView mode="users" />}
+        {visible === "admin-gemini" && isAdmin && <AdminView mode="gemini" />}
+        {visible === "admin-voc" && isAdmin && <VoiceBoxView />}
+        {visible === "admin-cost" && isAdmin && <AdminView mode="cost" />}
       </main>
 
       <SiteFooter />
@@ -246,3 +248,4 @@ export function App() {
     </AuthProvider>
   );
 }
+

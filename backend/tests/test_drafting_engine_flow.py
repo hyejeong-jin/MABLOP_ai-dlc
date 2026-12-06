@@ -1,4 +1,4 @@
-"""End-to-end generate-draft + get-result flow (Req 2.1-2.9, 3.6-3.7, 4.1-4.2, 8.4, 8.5, 8.7, 22.1-22.4).
+﻿"""End-to-end generate-draft + get-result flow (Req 2.1-2.9, 3.6-3.7, 4.1-4.2, 8.4, 8.5, 8.7, 22.1-22.4).
 
 Integration-style: moto S3 backs storage; bedrock.embed + bedrock.invoke are
 monkeypatched (no live Bedrock). Seeds a real index (index_store), a style
@@ -295,17 +295,17 @@ def member(h, create_user, make_session_token):
     return SimpleNamespace(user_id=user_id, grant_id=grant_id, token=make_session_token(user_id))
 
 
-def test_handler_member_without_grant_id_runs_as_lite_tier(h, env, monkeypatch, member):
-    """Req 15.1: a member who names no grant is not rejected; the draft uses the lite model and quota."""
+def test_handler_member_without_grant_id_runs_as_quality_tier(h, env, monkeypatch, member):
+    """Task 6.1: grants are not required; every approved member uses the quality model, no lite quota."""
     captured = _patch_bedrock(env, monkeypatch, "# 제목\n\n본문")
 
     resp = h.handler(_event({"action": "generate-draft", "title": "제목", "imageKeys": []}, member.token))
 
     assert resp["statusCode"] == 200
     body = json.loads(resp["body"])
-    assert body["tier"] == "lite"
-    assert body["liteRemaining"] == 4  # monthly limit 5 in this test, one draft just used
-    assert captured["model_id"] == LITE_MODEL
+    assert body["tier"] == "quality"
+    assert "liteRemaining" not in body
+    assert captured["model_id"] == TEXT_MODEL
     assert _index_draft_ids(member.user_id) == [body["draftId"]]
 
 

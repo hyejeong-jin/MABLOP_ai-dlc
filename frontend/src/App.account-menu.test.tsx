@@ -28,9 +28,7 @@ beforeEach(() => {
           ? { loginId: "user1", name: "사용자" }
           : body.action === "get-learning-status"
             ? { processedPosts: 0, chunks: 0, posts: [] }
-            : body.action === "grant-list-mine"
-              ? { grants: [] }
-              : {};
+            : {};
       return { ok: true, status: 200, json: async () => data };
     }),
   );

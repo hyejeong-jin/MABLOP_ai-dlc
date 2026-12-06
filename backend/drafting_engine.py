@@ -5,6 +5,8 @@ Steps 6-8 (design): invoke the quality Korean text-gen model, normalize
 Retrieval + prompt build live in retrieval.py / prompt_builder.py; the stubs
 here delegate so 9.8 can compose embed->retrieve->prompt->generate.
 """
+import contextlib
+import contextvars
 import os
 import re
 import uuid
@@ -20,6 +22,8 @@ import gemini_policy
 import image_analyzer
 import index_store
 import prompt_builder
+import provider_adapters
+import provider_policy
 import retrieval
 import s3store
 import style_profile
@@ -198,20 +202,39 @@ def set_gemini_transport(transport) -> None:
     _gemini_transport = transport
 
 
+def _active_gemini_transport():
+    """The injected transport, else the HTTPS transport when the production key store is wired."""
+    if _gemini_transport is not None:
+        return _gemini_transport
+    import os
+
+    if os.environ.get("MABLOP_GEMINI_KEY_SSM_PATH"):
+        import gemini_http
+
+        return gemini_http.generate
+    return None
+
+
 def gemini_generate(prompt: str, model_id: str, max_tokens: int = 4096) -> str:
     """Call Gemini through the server-side key boundary, never returning or storing the key."""
     key = gemini_key_store.get_active_secret()
     if not key:
         raise MablopError("provider_unavailable", "Gemini provider is unavailable")
-    transport = _gemini_transport
+    transport = _active_gemini_transport()
     if transport is None:
         raise MablopError("provider_unavailable", "Gemini provider is unavailable")
-    if callable(transport):
-        response = transport(prompt=prompt, model=model_id, api_key=key, max_tokens=max_tokens)
-    elif hasattr(transport, "generate"):
-        response = transport.generate(prompt=prompt, model=model_id, api_key=key, max_tokens=max_tokens)
-    else:
-        raise MablopError("provider_unavailable", "Gemini provider is unavailable")
+    try:
+        if callable(transport):
+            response = transport(prompt=prompt, model=model_id, api_key=key, max_tokens=max_tokens)
+        elif hasattr(transport, "generate"):
+            response = transport.generate(prompt=prompt, model=model_id, api_key=key, max_tokens=max_tokens)
+        else:
+            raise MablopError("provider_unavailable", "Gemini provider is unavailable")
+    except MablopError:
+        raise
+    except Exception:  # noqa: BLE001 - transport text may echo the API key or the full prompt
+        usage_meter.record_provider_call("gemini", model_id, failed=True)
+        raise MablopError("provider_error", "Gemini provider call failed", retryable=True) from None
     text = _extract_text(response)
     if not text:
         usage_meter.record_provider_call("gemini", model_id, failed=True)
@@ -220,6 +243,62 @@ def gemini_generate(prompt: str, model_id: str, max_tokens: int = 4096) -> str:
         "gemini", model_id, input_tokens=max(1, len(prompt) // 4), output_tokens=max(1, len(text) // 4)
     )
     return text
+
+
+def deepseek_generate(prompt: str, model_id: str, max_tokens: int = 4096) -> str:
+    """Call the optional DeepSeek adapter (key stays inside the adapter/secret boundary)."""
+    adapter = provider_adapters.deepseek_adapter()
+    try:
+        result = adapter.generate(prompt, model_id, max_tokens)
+    except MablopError:
+        usage_meter.record_provider_call("deepseek", model_id, failed=True)
+        raise
+    usage_meter.record_provider_call(
+        "deepseek", model_id, input_tokens=result.input_tokens, output_tokens=result.output_tokens
+    )
+    return result.text
+
+
+def provider_available(name: str) -> bool:
+    """Whether a provider can be used right now (never exposes a key)."""
+    if name == "bedrock":
+        return True
+    if name == "gemini":
+        if _active_gemini_transport() is None or not gemini_key_store.get_active_secret():
+            return False
+        return bool(gemini_policy.gemini_draft_policy()["budget"].get("available", True))
+    if name == "deepseek":
+        return provider_adapters.deepseek_adapter().available()
+    return False
+
+
+def _estimate_tokens(prompt: str) -> int:
+    """Rough input-token estimate (4 chars per token) used only for the per-call cap."""
+    return max(1, len(prompt or "") // 4)
+
+
+def _provider_model(provider: str, tier: str = TIER_QUALITY) -> str:
+    if provider == "gemini":
+        return gemini_policy.draft_model()
+    if provider == "deepseek":
+        return provider_policy.load_policy().record("deepseek").model
+    return _model_for_tier(tier)
+
+
+# Provider text already received by the streaming adapter (ai-draft-development-chatbot 3.3).
+# While set, generate_from_prompt skips the provider call and normalizes/saves this text, so the
+# streamed result and the saved Markdown share one code path.
+_prestreamed_text: contextvars.ContextVar = contextvars.ContextVar("prestreamed_text", default=None)
+
+
+@contextlib.contextmanager
+def prestreamed_text(text: str):
+    """Use `text` as the provider output for generate_from_prompt inside the block."""
+    token = _prestreamed_text.set(text)
+    try:
+        yield
+    finally:
+        _prestreamed_text.reset(token)
 
 
 def generate_from_prompt(
@@ -240,8 +319,22 @@ def generate_from_prompt(
     returned as `draftKey`), then records it in the Draft_Index. A failed index
     update never fails the generation (Req 22.4; design D20).
     """
-    model_id = _model_for_tier(tier) if provider == "bedrock" else gemini_policy.draft_model()
-    raw = bedrock.text_generate(prompt, model_id) if provider == "bedrock" else gemini_generate(prompt, model_id)
+    model_id = _provider_model(provider, tier)
+    if _prestreamed_text.get() is None:
+        # Per-call token cap and quotas are checked with the real prompt size before any call (Req 8.4).
+        reason = usage_meter.check_provider_quota(provider, model_id, estimated_tokens=_estimate_tokens(prompt))
+        if reason:
+            raise MablopError("quota_exceeded", f"{provider} draft quota is exhausted ({reason})",
+                              retryable=provider_policy.BLOCK_REASONS.get(reason, False), reason=reason)
+    if _prestreamed_text.get() is not None:  # streaming adapter already received the text (task 3.3)
+        raw = _prestreamed_text.get()
+    elif provider == "bedrock":
+        with usage_meter.feature_scope("draft"):
+            raw = bedrock.text_generate(prompt, model_id)
+    elif provider == "deepseek":
+        raw = deepseek_generate(prompt, model_id)
+    else:
+        raw = gemini_generate(prompt, model_id)
     markdown = normalize_placeholders(
         raw, image_count, captions=captions, image_names=image_names
     )
@@ -256,9 +349,9 @@ def generate_from_prompt(
         auth_log.log("draft-record", f"error:{type(err).__name__}", _acting_user_id())
 
     result = {"draftId": draft_id, "markdown": markdown, "draftKey": draft_key}
-    if provider == "gemini":
+    if provider != "bedrock":
         result.update({"provider": provider, "model": model_id, "cache": {"hit": False},
-                       "cost": {"status": "unregistered"}})
+                       "cost": {"status": usage_meter.cost_status(model_id)}})
     return result
 
 
@@ -375,6 +468,158 @@ def _id_list(value, field: str) -> list:
     return out
 
 
+def normalize_research_run_ids(value) -> list:
+    """Validate a run-id selection: strings only, max 20, first-occurrence order, deduped.
+
+    None or an empty list means no selection. Anything else invalid is bad_request.
+    """
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > _MAX_RESEARCH_IDS:
+        raise MablopError("bad_request", f"run id selection must be a list of at most {_MAX_RESEARCH_IDS} ids")
+    out = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise MablopError("bad_request", "run id selection must contain non-empty strings")
+        if item not in out:
+            out.append(item)
+    return out
+
+
+def _exclusion(run_id, reason, retryable) -> dict:
+    return {"runId": run_id, "reason": reason, "retryable": retryable}
+
+
+def resolve_materials(research_run_ids, owner_id) -> dict:
+    """Resolve selected runs into prompt material for the acting user only.
+
+    Ownership is checked solely through the Session_Token user prefix (owner_id is
+    the token's userId). Missing, foreign or unreadable runs are recorded in
+    excludedResearchRuns instead of failing the request. Only summaries of usable
+    runs and succeeded Info_Sources reach the result; failed/skipped sources and
+    failed runs are left out, and a sourceId shared by several runs appears once.
+    """
+    import research_store
+
+    ids = normalize_research_run_ids(research_run_ids)
+    runs, sources, excluded, summaries = [], [], [], []
+    seen_sources = set()
+    total = 0
+    with user_scope.bind(owner_id):
+        for run_id in ids:
+            try:
+                material = research_store.read_run_material(run_id)
+            except MablopError as err:
+                if err.code == "not_found":
+                    excluded.append(_exclusion(run_id, "not_found", False))
+                else:
+                    excluded.append(_exclusion(run_id, "unreadable", True))
+                continue
+            except Exception:
+                excluded.append(_exclusion(run_id, "unreadable", True))
+                continue
+            run = material["run"]
+            if run.get("status") == "failed":
+                excluded.append(_exclusion(run_id, "failed", True))
+                continue
+            good = [s for s in material["sources"] if s.get("status") == "succeeded"]
+            if not good:
+                excluded.append(_exclusion(run_id, "no_sources", True))
+                continue
+            runs.append({"runId": run_id, "status": run.get("status")})
+            if material["summary"] is not None:
+                summaries.append(material["summary"])
+            for src in good:
+                sid = src.get("sourceId")
+                if sid in seen_sources:
+                    continue
+                seen_sources.add(sid)
+                excerpt = str(src.get("excerpt") or "")[:_MAX_EXCERPT_CHARS]
+                excerpt = excerpt[: max(0, _MAX_RESEARCH_CHARS - total)]
+                total += len(excerpt)
+                sources.append({
+                    "sourceId": sid, "runId": run_id, "title": src.get("title"),
+                    "domain": src.get("domain"), "url": src.get("url"),
+                    "sourceLabel": src.get("sourceLabel") or "fact", "excerpt": excerpt,
+                })
+    return {
+        "runs": runs,
+        "sources": sources,
+        "excludedResearchRuns": excluded,
+        "summary": {"summaries": summaries},
+    }
+
+
+def _safe_url(url):
+    """Only plain http(s) URLs may be shown as a source link; anything else becomes None."""
+    if not isinstance(url, str):
+        return None
+    value = url.strip()
+    if not re.match(r"^https?://[^\s<>\"']+$", value, re.IGNORECASE):
+        return None
+    return value
+
+
+def _dedupe_sources(sources) -> list:
+    """First occurrence of each sourceId wins; entries without an id are dropped."""
+    seen, out = set(), []
+    for src in sources or []:
+        sid = src.get("sourceId") if isinstance(src, dict) else None
+        if not sid or sid in seen:
+            continue
+        seen.add(sid)
+        out.append(src)
+    return out
+
+
+def materials_to_context(materials: dict):
+    """Turn resolve_materials() output into the research context used by prompt and provenance.
+
+    Only deduped sources labelled `fact` that carry an excerpt are kept, which is exactly the
+    set the prompt renders, so prompt and provenance cannot disagree. Facts that cite a source
+    outside that set lose those ids (and become `unverified` in provenance). Returns None when
+    no source remains, so no provenance is written and no source count exists.
+    """
+    sources = []
+    for src in _dedupe_sources((materials or {}).get("sources")):
+        if (src.get("sourceLabel") or "fact") != "fact" or not src.get("excerpt"):
+            continue
+        sources.append({**src, "url": _safe_url(src.get("url"))})
+    if not sources:
+        return None
+    used = {s["sourceId"] for s in sources}
+    facts, interpretation, unverified = [], [], []
+    for summary in ((materials or {}).get("summary") or {}).get("summaries") or []:
+        if not isinstance(summary, dict):
+            continue
+        for item in summary.get("facts") or []:
+            if isinstance(item, dict):
+                ids = [i for i in item.get("sourceIds") or [] if i in used]
+                facts.append({**item, "sourceIds": ids})
+            elif item:
+                facts.append({"text": str(item), "sourceIds": []})
+        interpretation.extend(summary.get("generatedInterpretation") or [])
+        unverified.extend(summary.get("unverified") or [])
+    run_ids = [s["runId"] for s in sources]
+    run_ids = list(dict.fromkeys(run_ids))
+    return {
+        "summary": {"facts": facts, "generatedInterpretation": interpretation, "unverified": unverified},
+        "sources": sources, "voc": [], "runId": None, "runStatus": None, "runIds": run_ids,
+    }
+
+
+def _merge_contexts(primary, secondary):
+    """Combine the multi-run context with the legacy one; primary sources win on duplicate ids."""
+    if primary is None:
+        return secondary
+    if secondary is None:
+        return primary
+    merged = dict(primary)
+    merged["sources"] = _dedupe_sources(list(primary["sources"]) + list(secondary["sources"]))
+    merged["voc"] = list(primary["voc"]) + list(secondary["voc"])
+    return merged
+
+
 def load_research_context(run_id=None, info_source_ids=None, voc_ids=None):
     """Load the acting user's research/VOC material for the information area only.
 
@@ -442,7 +687,10 @@ def build_provenance(draft_id, markdown, research_context, general_style, create
     import datetime
 
     ctx = research_context or {}
-    sources = ctx.get("sources") or []
+    sources = [
+        s for s in _dedupe_sources(ctx.get("sources"))
+        if (s.get("sourceLabel") or "fact") == "fact"  # generated/unverified/user-input are never links
+    ]
     valid = {s["sourceId"] for s in sources}
     summary = ctx.get("summary") or {}
     segments = []
@@ -472,7 +720,9 @@ def build_provenance(draft_id, markdown, research_context, general_style, create
         "researchRunId": ctx.get("runId"),
         "researchStatus": ctx.get("runStatus"),
         "sources": [
-            {k: s.get(k) for k in ("sourceId", "title", "domain", "url", "sourceLabel")} for s in sources
+            {**{k: s.get(k) for k in ("sourceId", "title", "domain", "url", "sourceLabel")},
+             "url": _safe_url(s.get("url"))}
+            for s in sources
         ],
         "vocIds": [v["vocId"] for v in ctx.get("voc") or []],
         "segments": segments,
@@ -489,23 +739,85 @@ def _provenance_key(draft_id) -> str:
     return s3store.user_key(_DRAFT_PREFIX + str(draft_id) + _PROVENANCE_SUFFIX)
 
 
-_MAX_MATERIAL_CHARS = 8000  # pasted material cap (23.2)
+# Removed inputs (ai-draft-development-chatbot 3.3, 3.6): pasted material and the single run id
+# are rejected explicitly so they can never become hidden user-input provenance.
+_DEPRECATED_MATERIAL_FIELDS = {
+    "materialText": "materialText is no longer supported; select research runs with researchRunIds",
+    "researchRunId": "researchRunId is no longer supported; send researchRunIds",
+}
 
 
-def _material_entry(payload: dict):
-    """The author's pasted material as a user-input information item, or None when absent."""
-    raw = payload.get("materialText")
-    if raw is None or raw == "":
-        return None
-    if not isinstance(raw, str) or len(raw) > _MAX_MATERIAL_CHARS:
-        raise MablopError("bad_request", "materialText must be a string of at most 8000 characters")
-    text = raw.strip()
-    if not text:
-        return None
-    return {"vocId": "pasted-material", "body": text, "sourceLabel": "user-input"}
+def _reject_deprecated_material(payload: dict) -> None:
+    for field, message in _DEPRECATED_MATERIAL_FIELDS.items():
+        if field in payload:
+            raise MablopError("bad_request", message)
 
 
-def generate_draft(payload: dict, tier: str = TIER_QUALITY, provider: str | None = None) -> dict:
+def provider_block_reason(name: str) -> str | None:
+    """Why `name` cannot be called right now (unavailable or quota), or None when it can."""
+    if not provider_available(name):
+        if name == "gemini" and _active_gemini_transport() is not None and gemini_key_store.get_active_secret():
+            return gemini_policy.gemini_draft_policy()["budget"].get("reason") or "provider_unavailable"
+        return "provider_unavailable"
+    if name == "gemini":
+        return None  # provider_available already applied the Gemini quota
+    return usage_meter.check_provider_quota(name, _provider_model(name))
+
+
+def provider_stream_support(name: str) -> bool:
+    """Whether the provider can stream per Provider_Policy (a flag only; no key or prompt)."""
+    try:
+        return bool(provider_policy.load_policy().record(name).stream)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _run_provider_chain(primary: str, attempt, *, bedrock_fallback: bool, failure_fallback: bool,
+                        policy=None):
+    """Try `primary`, then only the Provider_Policy providers after it, each at most once.
+
+    A provider blocked by quota/cost caps or unavailable is skipped without being called. A
+    provider *call* failure moves on only when `failure_fallback` is set; otherwise the original
+    error is raised. Bedrock is used as a fallback only when `bedrock_fallback` (server-side
+    authorization). When nothing could serve the request, a single standard error with
+    `retryable` and a policy reason is raised; there is no retry loop (Req 8.4, 8.5).
+    Returns (result, provider_used, attempts).
+    """
+    policy = policy or provider_policy.load_policy()
+    chain = [primary] + [n for n in policy.next_providers(primary) if n != primary]
+    attempts = []
+    last_error = None
+    for index, name in enumerate(chain):
+        if index > 0 and name == "bedrock" and not bedrock_fallback:
+            attempts.append({"provider": name, "reason": "fallback_not_authorized"})
+            continue
+        reason = provider_block_reason(name)
+        if reason:
+            attempts.append({"provider": name, "reason": reason})
+            continue
+        try:
+            return attempt(name), name, attempts
+        except MablopError as err:
+            if err.code == "quota_exceeded":  # blocked before the provider call (cap or lite quota)
+                attempts.append({"provider": name, "reason": err.reason or "quota_exceeded"})
+                last_error = err
+                continue
+            if not failure_fallback:
+                raise
+            attempts.append({"provider": name, "reason": "provider_failed"})
+            last_error = err
+        except Exception as err:  # noqa: BLE001 - provider transport/SDK error
+            if not failure_fallback:
+                raise
+            attempts.append({"provider": name, "reason": "provider_failed"})
+            last_error = err
+    if len(attempts) == 1 and last_error is not None:
+        raise last_error  # a single blocked/failed provider keeps its own error (e.g. lite quota)
+    raise provider_policy.blocked_error(attempts)
+
+
+def generate_draft(payload: dict, tier: str = TIER_QUALITY, provider: str | None = None,
+                   *, bedrock_fallback: bool = False) -> dict:
     """Full generate-draft flow (2.1-2.9, 3.6-3.7, 4.1-4.2; Design Drafting Flow).
 
     embed input -> cosine Top_K -> load profile -> build prompt -> generate ->
@@ -518,53 +830,72 @@ def generate_draft(payload: dict, tier: str = TIER_QUALITY, provider: str | None
     if tier not in TIERS:
         raise MablopError("internal_error")
     payload = payload or {}
-    provider = gemini_policy.validate_draft_provider(
-        provider if provider is not None else payload.get("draftProvider")
-    )
-    if provider == "gemini":
-        policy = gemini_policy.gemini_draft_policy()
-        if not policy["enabled"] or not policy["budget"].get("available", True):
-            raise MablopError("quota_exceeded", "Gemini draft budget is unavailable")
+    _reject_deprecated_material(payload)
+    requested = provider if provider is not None else payload.get("draftProvider")
+    if requested in (None, ""):
+        # No explicit choice: Provider_Policy's cost-first default among usable providers (Req 8.3).
+        provider = provider_policy.select_default_provider(provider_available)
+    else:
+        provider = gemini_policy.validate_draft_provider(requested)
     raw_keys = payload.get("imageKeys") or []
     # Only the acting user's own image keys are accepted; nothing is read before this check (Req 8.7).
     s3store.assert_own_image_keys(raw_keys)
     image_keys = raw_keys[:_MAX_IMAGES]
 
     # Optional research material: validated/owned before any Bedrock call; None => legacy flow.
-    research_context = load_research_context(
-        payload.get("researchRunId"), payload.get("infoSourceIds"), payload.get("vocIds")
+    multi_ids = normalize_research_run_ids(payload.get("researchRunIds"))
+    materials = resolve_materials(multi_ids, user_scope.current_user_id()) if multi_ids else None
+    excluded = materials["excludedResearchRuns"] if materials is not None else []
+    research_context = _merge_contexts(
+        materials_to_context(materials),
+        load_research_context(None, payload.get("infoSourceIds"), payload.get("vocIds")),
     )
-    # Text the author pasted from a search result (e.g. Google AI overview): information area only (23.2).
-    material = _material_entry(payload)
-    if material is not None:
-        if research_context is None:
-            research_context = {"summary": None, "sources": [], "voc": [], "runId": None, "runStatus": None}
-        research_context["voc"] = list(research_context["voc"]) + [material]
 
-    # A lite draft takes its quota slot before any Bedrock call; a failed generation gives it back.
-    remaining = usage_meter.reserve_lite_draft() if tier == TIER_LITE and provider == "bedrock" else None
-    try:
-        result = _generate_for_request(payload, image_keys, research_context, tier, provider)
-    except Exception:
-        if tier == TIER_LITE and provider == "bedrock":
-            usage_meter.release_lite_draft()
-        if provider == "gemini" and gemini_policy.fallback_allowed(
-            payload.get("allowProviderFallback"),
-            policy=payload.get("_geminiFallbackPolicy"),
-        ) and payload.get("_bedrockFallbackAuthorized", False):
-            fallback_payload = dict(payload)
-            fallback_payload.pop("draftProvider", None)
-            result = _generate_for_request(fallback_payload, image_keys, research_context, tier, "bedrock")
-            result["providerFallback"] = {"from": "gemini", "to": "bedrock"}
-        else:
+    lite_state = {"remaining": None}
+
+    def attempt(name):
+        # A lite Bedrock draft takes its quota slot before the call; a failed generation gives it back.
+        lite = tier == TIER_LITE and name == "bedrock"
+        if lite:
+            lite_state["remaining"] = usage_meter.reserve_lite_draft()
+        try:
+            return _generate_for_request(payload, image_keys, research_context, tier, name, excluded)
+        except Exception:
+            if lite:
+                usage_meter.release_lite_draft()
+                lite_state["remaining"] = None
             raise
+
+    # Fallback after a failed call needs the request opt-in plus server policy; quota blocks
+    # follow Provider_Policy automatically. Bedrock as a fallback needs server authorization.
+    result, used, attempts = _run_provider_chain(
+        provider, attempt,
+        bedrock_fallback=bool(bedrock_fallback),
+        failure_fallback=gemini_policy.fallback_allowed(payload.get("allowProviderFallback")),
+    )
+    if used != provider:
+        result["providerFallback"] = {"from": provider, "to": used, "attempts": attempts}
+    result["fallbackUsed"] = used != provider
+    result["streamSupport"] = provider_stream_support(used)
+    prov = result.get("provenance")
+    if isinstance(prov, dict):  # same flags in the stored provenance; no key, prompt or error text
+        prov["fallbackUsed"] = result["fallbackUsed"]
+        prov["streamSupport"] = result["streamSupport"]
+        if used != provider:
+            prov["providerFallback"] = {"from": provider, "to": used,
+                                        "reasons": [a.get("reason") for a in attempts]}
+        s3store.put_json(_provenance_key(result["draftId"]), prov)
+    remaining = lite_state["remaining"]
     result["tier"] = tier
+    if materials is not None:
+        result["excludedResearchRuns"] = excluded
+        result.setdefault("researchRunIds", [])
     if remaining is not None:
         result["liteRemaining"] = remaining
     return result
 
 
-def _generate_for_request(payload: dict, image_keys: list, research_context, tier: str, provider: str = "bedrock") -> dict:
+def _generate_for_request(payload: dict, image_keys: list, research_context, tier: str, provider: str = "bedrock", excluded=None) -> dict:
     """Retrieve, build the prompt, generate and store one validated draft request (see generate_draft)."""
     title = payload.get("title")
     outline = payload.get("outline")
@@ -605,8 +936,14 @@ def _generate_for_request(payload: dict, image_keys: list, research_context, tie
         provenance = build_provenance(
             result["draftId"], result["markdown"], research_context, general_style,
             provider=provider, model=result.get("model") or (_model_for_tier(tier) if provider == "bedrock" else gemini_policy.draft_model()),
-            cache=result.get("cache"), cost=result.get("cost"),
+            cache=result.get("cache"),
+            cost=result.get("cost") or {"status": usage_meter.cost_status(result.get("model") or _provider_model(provider, tier))},
         )
+        if research_context.get("runIds"):
+            provenance["researchRunIds"] = list(research_context["runIds"])
+            result["researchRunIds"] = list(research_context["runIds"])
+        if excluded:
+            provenance["excludedResearchRuns"] = list(excluded)
         s3store.put_json(_provenance_key(result["draftId"]), provenance)
         result["researchRunId"] = research_context.get("runId")
         result["provenance"] = provenance

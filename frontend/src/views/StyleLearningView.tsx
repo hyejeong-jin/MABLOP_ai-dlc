@@ -4,8 +4,6 @@ import { useEffect, useState } from "react";
 import { CircleAlert, Cloud, Info, Lock, ShieldCheck, Trash2 } from "lucide-react";
 import { postJson, ApiRequestError } from "../api";
 import { formatKst } from "../format";
-import { GrantSelect } from "../grants/GrantSelect";
-import { useGrants } from "../grants/useGrants";
 import { LearnedPostDialog } from "../components/LearnedPostDialog";
 
 // learn-style response (design: Interfaces / learn-style).
@@ -64,7 +62,6 @@ const SECURITY_NOTES = [
 ];
 
 export function StyleLearningView() {
-  const grants = useGrants();
   const [blogUrl, setBlogUrl] = useState("");
   const [maxPosts, setMaxPosts] = useState(15);
   const [pasteRows, setPasteRows] = useState<PasteRow[]>([]);
@@ -96,7 +93,6 @@ export function StyleLearningView() {
     setPreviewLoading(true);
     setPreviewError(null);
     try {
-      // preview-learning-sources is not a Bedrock action: no grantId.
       const data = await postJson<PreviewResponse>({ action: "preview-learning-sources", blogUrl, maxPosts });
       setPreview(data);
     } catch (err) {
@@ -121,25 +117,18 @@ export function StyleLearningView() {
     // only send non-empty paste rows
     const pastedTexts = pasteRows.filter((r) => r.postId.trim() && r.text.trim());
     try {
-      const res = await postJson<LearnStyleResponse>(
-        grants.withGrant({
-          action: "learn-style",
-          blogUrl,
-          maxPosts,
-          ...(pastedTexts.length ? { pastedTexts } : {}),
-          resumeRunId,
-        }),
-      );
+      const res = await postJson<LearnStyleResponse>({
+        action: "learn-style",
+        blogUrl,
+        maxPosts,
+        ...(pastedTexts.length ? { pastedTexts } : {}),
+        resumeRunId,
+      });
       setResult(res);
       if (res.learningStatus) setLearningStatus(res.learningStatus);
       // in-progress -> keep runId so the user can resume (Req 1.9)
       setResumeRunId(res.status === "in-progress" ? res.runId : null);
     } catch (err) {
-      // 403 forbidden: grant options are reloaded; show the backend message.
-      if (grants.handleGrantError(err)) {
-        setError(err instanceof ApiRequestError ? err.message : String(err));
-        return;
-      }
       const msg = err instanceof ApiRequestError && err.code === "bad_request"
         ? "학습할 포스트가 없습니다. 붙여넣기 행을 추가하고 postId와 본문을 입력해주세요."
         : err instanceof ApiRequestError ? `${err.code}: ${err.message}` : String(err);
@@ -195,7 +184,6 @@ export function StyleLearningView() {
       )}
 
       <form className="stack page-section" onSubmit={submit}>
-        <GrantSelect grants={grants} />
         <label className="field">
           AI에게 학습시킬 나의 블로그 URL
           <input
@@ -271,7 +259,7 @@ export function StyleLearningView() {
           </div>
         </fieldset>
 
-        <button type="submit" className="btn-primary btn-block" disabled={status === "running" || !grants.canCallBedrock}>
+        <button type="submit" className="btn-primary btn-block" disabled={status === "running"}>
           {resumeRunId ? "이어서 학습" : "학습 시작"}
         </button>
       </form>

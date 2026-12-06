@@ -4,6 +4,8 @@
 must not break a draft. ``get_usage`` is the ``get-usage`` action: the acting user's own month so far,
 an estimated cost from the list prices below, and the next reset time (KST month boundary).
 """
+import contextlib
+import contextvars
 import datetime
 import os
 import time
@@ -16,6 +18,24 @@ from errors import MablopError
 LEDGER_FIELD = "usageLedger"
 CURRENCY = "USD"
 
+# Feature recorded for provider calls made inside feature_scope (e.g. "chat" for chat turns).
+_scoped_feature: contextvars.ContextVar = contextvars.ContextVar("usage_feature", default=None)
+
+
+@contextlib.contextmanager
+def feature_scope(feature: str):
+    """Attribute provider calls made inside the block to `feature` in the usage ledger."""
+    token = _scoped_feature.set(feature)
+    try:
+        yield
+    finally:
+        _scoped_feature.reset(token)
+
+
+def cost_status(model_id: str) -> str:
+    """'estimated' when the model has a registered price, else 'unregistered' (never a zero price)."""
+    return "estimated" if _price_for(model_id) is not None else "unregistered"
+
 
 def _pricing(provider: str, model_id: str, input_tokens: int, output_tokens: int):
     """Price one call at record time; historical rows are never repriced."""
@@ -26,11 +46,29 @@ def _pricing(provider: str, model_id: str, input_tokens: int, output_tokens: int
     return "registered", round(amount, 6), None
 
 
+FEATURE_LEDGER_FIELD = "usageByFeature"  # {"feature:provider:model": row with a "feature" field}
+
+
 def _ledger_update(doc, provider: str, model_id: str, *, input_tokens=0, output_tokens=0,
-                   cache_hit=False, failed=False, calls=1, estimated_usd=None):
-    """Update the append-only provider/model aggregate without sensitive payloads."""
-    ledger = dict(doc.get(LEDGER_FIELD) or {})
-    key = f"{provider}:{model_id}"
+                   cache_hit=False, failed=False, calls=1, estimated_usd=None, feature=None):
+    """Update the append-only provider/model aggregate without sensitive payloads.
+
+    With `feature`, the same counters are also kept per feature/provider/model in a separate
+    block, so the existing provider/model rows (and their aggregation) stay unchanged.
+    """
+    _ledger_bump(doc, LEDGER_FIELD, f"{provider}:{model_id}", provider, model_id,
+                 input_tokens=input_tokens, output_tokens=output_tokens,
+                 cache_hit=cache_hit, failed=failed, calls=calls)
+    if feature:
+        _ledger_bump(doc, FEATURE_LEDGER_FIELD, f"{feature}:{provider}:{model_id}", provider, model_id,
+                     input_tokens=input_tokens, output_tokens=output_tokens,
+                     cache_hit=cache_hit, failed=failed, calls=calls, feature=feature)
+    return doc
+
+
+def _ledger_bump(doc, field: str, key: str, provider: str, model_id: str, *, input_tokens=0,
+                 output_tokens=0, cache_hit=False, failed=False, calls=1, feature=None):
+    ledger = dict(doc.get(field) or {})
     existing = dict(ledger.get(key) or {})
     status, calculated, note = _pricing(provider, model_id, int(input_tokens or 0), int(output_tokens or 0))
     if existing:
@@ -52,11 +90,27 @@ def _ledger_update(doc, provider: str, model_id: str, *, input_tokens=0, output_
     }
     if status == "registered" and not cache_hit and calculated is not None:
         entry["estimatedUsd"] = round(float(existing.get("estimatedUsd") or 0) + calculated, 6)
+    if feature:
+        entry["feature"] = feature
     ledger[key] = entry
-    doc[LEDGER_FIELD] = ledger
+    doc[field] = ledger
     return doc
 
 KST = datetime.timezone(datetime.timedelta(hours=9))
+
+DAILY_FIELD = "providerDaily"  # {"YYYY-MM-DD": {provider: {"calls", "tokens"}}} (KST days)
+
+
+def _daily_update(doc, provider: str, now_s: float, *, calls=1, tokens=0):
+    """Count one provider call (and tokens) on the KST day; used for daily quota checks."""
+    day = datetime.datetime.fromtimestamp(now_s, KST).strftime("%Y-%m-%d")
+    daily = dict(doc.get(DAILY_FIELD) or {})
+    row = dict((daily.get(day) or {}).get(provider) or {"calls": 0, "tokens": 0})
+    row["calls"] = int(row.get("calls", 0)) + int(calls or 0)
+    row["tokens"] = int(row.get("tokens", 0)) + int(tokens or 0)
+    daily[day] = {**(daily.get(day) or {}), provider: row}
+    doc[DAILY_FIELD] = daily
+    return doc
 
 # USD per 1,000,000 tokens (Bedrock on-demand list prices; an estimate, not an invoice).
 PRICES = [
@@ -92,7 +146,7 @@ def tokens_of(out) -> tuple[int, int]:
     return int(out.get("inputTextTokenCount") or 0), 0
 
 
-def record(model_id: str, out, now=None) -> None:
+def record(model_id: str, out, now=None, feature: str | None = None) -> None:
     """Add one call to the acting user's month counter. Swallows every error."""
     try:
         tokens_in, tokens_out = tokens_of(out)
@@ -106,7 +160,9 @@ def record(model_id: str, out, now=None) -> None:
             entry["inputTokens"] = int(entry.get("inputTokens", 0)) + tokens_in
             entry["outputTokens"] = int(entry.get("outputTokens", 0)) + tokens_out
             models[model_id] = entry
-            _ledger_update(doc, "bedrock", model_id, input_tokens=tokens_in, output_tokens=tokens_out)
+            _ledger_update(doc, "bedrock", model_id, input_tokens=tokens_in, output_tokens=tokens_out,
+                           feature=feature or _scoped_feature.get() or ("embedding" if "embed" in (model_id or "") else "generation"))
+            _daily_update(doc, "bedrock", time.time() if now is None else now, tokens=tokens_in + tokens_out)
             doc["v"] = 1
             doc["month"] = month
             doc["models"] = models
@@ -156,7 +212,7 @@ def record_research(usage, cache_hit: bool, now=None, *, provider: str | None = 
                 doc["researchByProvider"] = by_provider
                 _ledger_update(doc, provider, model or "unknown", input_tokens=0,
                                output_tokens=int(usage.get("outputTokens") or 0),
-                               cache_hit=cache_hit, failed=failed)
+                               cache_hit=cache_hit, failed=failed, feature="research")
             doc.setdefault("v", 1)
             doc.setdefault("month", month)
             doc.setdefault("models", {})
@@ -338,6 +394,7 @@ def get_usage(body, ctx, now=None) -> dict:
         "research": {name: (float((stored.get("research") or {}).get(name, 0)) if name == "estimatedUsd" else int((stored.get("research") or {}).get(name, 0))) for name in RESEARCH_FIELDS},
         "liteDrafts": {"used": _lite_used(stored), "limit": lite_limit()},
         "providerUsage": aggregate["rows"],
+        "featureUsage": admin_usage.feature_rows(stored),
         "pricing": [
             {"label": p["label"], "inputPerMillion": p["input"], "outputPerMillion": p["output"]}
             for p in PRICES
@@ -351,9 +408,10 @@ DRAFT_USAGE_FIELDS = ("calls", "inputTokens", "outputTokens", "cacheHits", "fail
 def record_provider_call(provider: str, model: str, *, input_tokens: int = 0,
                          output_tokens: int = 0, cache_hit: bool = False,
                          failed: bool = False, estimated_usd: float | None = None,
-                         now=None) -> None:
+                         now=None, feature: str | None = None) -> None:
     """Record provider/model usage without storing prompt or response text."""
     try:
+        feature = feature or _scoped_feature.get() or "draft"
         month = _month(time.time() if now is None else now)
         key = f"{provider}:{model}"
         def mutate(doc):
@@ -371,7 +429,11 @@ def record_provider_call(provider: str, model: str, *, input_tokens: int = 0,
             rows[key] = row
             doc["draftsByProvider"] = rows
             _ledger_update(doc, provider, model, input_tokens=input_tokens,
-                           output_tokens=output_tokens, cache_hit=cache_hit, failed=failed)
+                           output_tokens=output_tokens, cache_hit=cache_hit, failed=failed,
+                           feature=feature)
+            if not cache_hit:  # a cache hit makes no provider call, so it uses no quota
+                _daily_update(doc, provider, time.time() if now is None else now,
+                              tokens=int(input_tokens or 0) + int(output_tokens or 0))
             doc.setdefault("v", 1); doc.setdefault("month", month); doc.setdefault("models", {})
             return doc
         s3store.update_json(_key(month), mutate, default=_empty_month_doc(month))
@@ -381,15 +443,76 @@ def record_provider_call(provider: str, model: str, *, input_tokens: int = 0,
 
 
 def provider_budget_available(provider: str, model: str, now=None) -> bool:
-    """Check the server-side per-user provider call budget without reading prompt data."""
-    if provider != "gemini":
-        return True
+    """Whether the acting user's provider quota still allows a call (see check_provider_quota)."""
+    return check_provider_quota(provider, model, now=now) is None
+
+
+def provider_usage(doc, provider: str, now_s: float) -> dict:
+    """The acting user's usage of one provider: today's/this month's calls and tokens, priced USD.
+
+    Monthly figures come from the provider's Cost_Ledger rows (all models); daily figures from
+    the KST-day counter. `unpricedCalls` counts calls whose price was unregistered.
+    """
+    doc = doc if isinstance(doc, dict) else {}
+    month_calls = month_tokens = unpriced = 0
+    month_usd = 0.0
+    for row in (doc.get(LEDGER_FIELD) or {}).values():
+        if not isinstance(row, dict) or row.get("provider") != provider:
+            continue
+        calls = int(row.get("calls") or 0)
+        month_calls += calls
+        month_tokens += int(row.get("inputTokens") or 0) + int(row.get("outputTokens") or 0)
+        if row.get("pricingStatus") == "registered" and row.get("estimatedUsd") is not None:
+            month_usd += float(row.get("estimatedUsd") or 0)
+        else:
+            unpriced += calls
+    day = datetime.datetime.fromtimestamp(now_s, KST).strftime("%Y-%m-%d")
+    today = ((doc.get(DAILY_FIELD) or {}).get(day) or {}).get(provider) or {}
+    return {
+        "dailyCalls": int(today.get("calls") or 0), "dailyTokens": int(today.get("tokens") or 0),
+        "monthlyCalls": month_calls, "monthlyTokens": month_tokens,
+        "monthlyUsd": round(month_usd, 6), "unpricedCalls": unpriced,
+    }
+
+
+def check_provider_quota(provider: str, model: str, *, estimated_tokens: int = 0, now=None,
+                         limits: dict | None = None) -> str | None:
+    """Policy reason that blocks the next call to `provider`, or None when it may be called.
+
+    Checks the per-user daily/monthly call and token quotas, the monthly cost cap and the
+    per-call token cap from provider_policy.quota_limits. A cost cap cannot be checked against
+    an unregistered price, so it blocks with `price_unregistered` instead of treating it as 0.
+    Usage is read only when a cap is configured; an unreadable usage document does not block.
+    """
+    import provider_policy
+
+    limits = provider_policy.quota_limits(provider) if limits is None else limits
+    if all(value is None for value in limits.values()):
+        return None
+    if limits.get("callTokens") is not None and int(estimated_tokens or 0) > limits["callTokens"]:
+        return "call_tokens_exceeded"
+    now_s = time.time() if now is None else now
     try:
-        limit = int(os.environ.get("MABLOP_GEMINI_MONTHLY_LIMIT", "20"))
-        month = _month(time.time() if now is None else now)
-        found = s3store.read_json_optional(_key(month))
+        found = s3store.read_json_optional(_key(_month(now_s)))
         doc = found[0] if found and isinstance(found[0], dict) else {}
-        row = (doc.get("draftsByProvider") or {}).get(f"{provider}:{model}") or {}
-        return int(row.get("calls", 0)) < max(0, limit)
-    except Exception:
-        return True
+    except Exception:  # noqa: BLE001 - metering storage problems never block a draft
+        return None
+    used = provider_usage(doc, provider, now_s)
+    tokens = int(estimated_tokens or 0)
+    checks = (
+        ("dailyCalls", used["dailyCalls"] + 1, "daily_calls_exceeded"),
+        ("monthlyCalls", used["monthlyCalls"] + 1, "monthly_calls_exceeded"),
+        ("dailyTokens", used["dailyTokens"] + tokens, "daily_tokens_exceeded"),
+        ("monthlyTokens", used["monthlyTokens"] + tokens, "monthly_tokens_exceeded"),
+    )
+    for name, would_use, reason in checks:
+        cap = limits.get(name)
+        if cap is not None and would_use > cap:
+            return reason
+    cap_usd = limits.get("monthlyUsd")
+    if cap_usd is not None:
+        if _price_for(model) is None or used["unpricedCalls"]:
+            return "price_unregistered"
+        if used["monthlyUsd"] >= cap_usd:
+            return "monthly_cost_exceeded"
+    return None

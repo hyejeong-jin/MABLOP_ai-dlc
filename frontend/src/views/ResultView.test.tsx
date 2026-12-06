@@ -355,3 +355,21 @@ test("no provenance section when get-result has none", async () => {
   await screen.findByLabelText("생성된 마크다운");
   expect(screen.queryByLabelText("사용한 글 재료")).not.toBeInTheDocument();
 });
+
+// Req 5.4: provenance without any source (e.g. legacy pasted-material sidecars) shows no panel.
+test("no material panel when provenance has segments but no sources", async () => {
+  vi.spyOn(api, "postJson").mockImplementation(async (body) => {
+    if (body.action === "list-drafts") return { drafts: [NEW] } as never;
+    if (body.action === "get-result")
+      return {
+        markdown: "# x",
+        provenance: { sources: [], segments: [{ label: "user-input", text: "붙여넣은 글", sourceIds: [] }] },
+      } as never;
+    return {} as never;
+  });
+  render(<ResultView />);
+  fireEvent.click(await screen.findByText(NEW.title));
+  await screen.findByLabelText("생성된 마크다운");
+  expect(screen.queryByLabelText("사용한 글 재료")).not.toBeInTheDocument();
+  expect(screen.queryByText("붙여넣은 글")).not.toBeInTheDocument();
+});

@@ -110,10 +110,9 @@ def test_run_research_without_token_returns_401(h, calls):
     assert calls["fetch"] == [] and calls["bedrock"] == []
 
 
-def test_member_without_grant_gets_403_and_no_work_is_done(h, calls, create_user, make_session_token):
+def test_member_without_grant_is_not_blocked_by_a_grant_gate(h, calls, create_user, make_session_token):
     token = make_session_token(create_user("member1")["userId"])
-    _assert_error(h.handler(_event("run-research", token, links=LINKS, keyword=KEYWORD)), 403, "forbidden")
-    assert calls["fetch"] == [] and calls["bedrock"] == []
+    assert h.handler(_event("run-research", token, links=LINKS, keyword=KEYWORD))["statusCode"] == 200
 
 
 def test_member_cannot_call_admin_voc_actions(h, calls, create_user, make_session_token):

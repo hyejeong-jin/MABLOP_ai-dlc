@@ -2,21 +2,19 @@
 // Design Principle 2: browser -> S3 direct (presigned PUT), only S3 keys to the Lambda
 // (Req 3.1, 6.1). Resize/compress + 10-image cap via images.ts (Req 7.3, 7.4).
 // Browser never ships bytes to the Lambda; NO Bedrock/AWS SDK (Req 6.1). YAGNI: local state.
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CircleAlert, Check, Copy, Download, Info, Sparkles } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
-import { postJson, ApiRequestError } from "../api";
+import { postJson, ApiRequestError, generateDraftStreaming, newRequestId } from "../api";
 import type {
   DraftResponse,
   DraftTier,
   DraftProvider,
-  GetUsageResponse,
   ResearchRunSummary,
   ResearchSummaryData,
+  ExcludedResearchRun,
 } from "../api";
 import { formatKstDateTime } from "../format";
-import { GrantSelect } from "../grants/GrantSelect";
-import { useGrants } from "../grants/useGrants";
 import { capImages, resizeImage, MAX_IMAGES } from "../images";
 
 // one attached image + its optional user description (cost-0 caption path, Req 3.4).
@@ -35,6 +33,37 @@ interface PresignResponse {
   uploads: PresignUpload[];
 }
 
+// Why a stream stopped, kept apart from the last text that was shown (that text was never saved).
+interface Interruption {
+  reason: string;
+  retryable: boolean;
+  lastText: string;
+}
+
+const INTERRUPTION_REASON_LABEL: Record<string, string> = {
+  stream_cut: "연결이 중간에 끊겼어요.",
+  provider_error: "초안을 만드는 모델 호출이 실패했어요.",
+  internal_error: "초안을 저장하지 못했어요.",
+};
+
+// Typing effect for results that arrive whole (sync fallback). Presentation only: ~20 ticks at most.
+const TYPING_TICK_MS = 20;
+const TYPING_MAX_TICKS = 20;
+function typeOut(text: string, show: (partial: string) => void): Promise<void> {
+  const step = Math.max(1, Math.ceil(text.length / TYPING_MAX_TICKS));
+  return new Promise((resolve) => {
+    let at = 0;
+    const timer = window.setInterval(() => {
+      at = Math.min(text.length, at + step);
+      show(text.slice(0, at));
+      if (at >= text.length) {
+        window.clearInterval(timer);
+        resolve();
+      }
+    }, TYPING_TICK_MS);
+  });
+}
+
 // Tier labels are text, so the tier is never shown by color alone.
 const TIER_LABEL: Record<DraftTier, string> = {
   quality: "고품질 초안",
@@ -44,11 +73,27 @@ const TIER_LABEL: Record<DraftTier, string> = {
 // onDraftCreated hands the new draftId to App so the Results tab can focus it (Req 23.5).
 export interface DraftingViewProps {
   onDraftCreated?: (draftId: string) => void;
-  initialResearchRunId?: string | null; // preselects a research run (글 재료)
+  initialResearchRunId?: string | null; // adds a research run (글 재료) to the selection
+  // Optional controlled selection (App owns it so a tab switch keeps the choice).
+  researchRunIds?: string[];
+  onResearchRunIdsChange?: (ids: string[]) => void;
 }
 
-export function DraftingView({ onDraftCreated, initialResearchRunId = null }: DraftingViewProps = {}) {
-  const grants = useGrants();
+// Server cap on researchRunIds per draft request.
+export const MAX_RESEARCH_RUNS = 20;
+
+// Append a run in display order; duplicates and anything past the cap are ignored.
+export function addResearchRunId(cur: string[], runId: string): string[] {
+  if (!runId || cur.includes(runId) || cur.length >= MAX_RESEARCH_RUNS) return cur;
+  return [...cur, runId];
+}
+
+export function DraftingView({
+  onDraftCreated,
+  initialResearchRunId = null,
+  researchRunIds,
+  onResearchRunIdsChange,
+}: DraftingViewProps = {}) {
   const { user } = useAuth();
   const isMember = user?.role === "member";
   const [title, setTitle] = useState("");
@@ -63,8 +108,24 @@ export function DraftingView({ onDraftCreated, initialResearchRunId = null }: Dr
   const [error, setError] = useState<string | undefined>(undefined);
   const [copied, setCopied] = useState(false);
   const [researchRuns, setResearchRuns] = useState<ResearchRunSummary[]>([]);
-  const [researchRunId, setResearchRunId] = useState<string>(initialResearchRunId ?? "");
-  const [materialText, setMaterialText] = useState("");
+  // Selected 글 재료 in the order shown and sent (deduped, at most MAX_RESEARCH_RUNS).
+  const [localRunIds, setLocalRunIds] = useState<string[]>(() =>
+    addResearchRunId(researchRunIds ?? [], initialResearchRunId ?? ""),
+  );
+  const selectedRunIds = researchRunIds ?? localRunIds;
+  const selectedRef = useRef(selectedRunIds);
+  selectedRef.current = selectedRunIds;
+  const updateRunIds = useCallback(
+    (update: (cur: string[]) => string[]) => {
+      const next = update(selectedRef.current);
+      if (next === selectedRef.current) return;
+      selectedRef.current = next;
+      setLocalRunIds(next);
+      onResearchRunIdsChange?.(next);
+    },
+    [onResearchRunIdsChange],
+  );
+  const [excludedRuns, setExcludedRuns] = useState<ExcludedResearchRun[]>([]);
   const [materialDetail, setMaterialDetail] = useState<{
     runId: string;
     run?: ResearchRunSummary;
@@ -72,45 +133,23 @@ export function DraftingView({ onDraftCreated, initialResearchRunId = null }: Dr
   } | null>(null);
   const [provenanceCount, setProvenanceCount] = useState(0);
   const [draftTier, setDraftTier] = useState<DraftTier | undefined>(undefined);
-  // Lite drafts left this month; null until get-usage answers (or when it fails).
-  // Lite drafts left this month; null until get-usage answers (or when it fails).
-  const [liteRemaining, setLiteRemaining] = useState<number | null>(null);
   const [draftProvider, setDraftProvider] = useState<DraftProvider>("bedrock");
   const [providerUsed, setProviderUsed] = useState<DraftProvider | undefined>(undefined);
+  // Progressive display (streamed deltas or typing effect), interruption reason, request id for retries.
+  const [preview, setPreview] = useState("");
+  const [interruption, setInterruption] = useState<Interruption | null>(null);
+  const [fallbackNotice, setFallbackNotice] = useState(false);
+  const requestIdRef = useRef<string | null>(null);
 
+  // A run handed over later is added to the selection; it never replaces earlier choices.
   useEffect(() => {
-    if (initialResearchRunId) setResearchRunId(initialResearchRunId);
-  }, [initialResearchRunId]);
-
-  // A member with at least one usable Grant sends it by default: the first owned Grant is
-  // selected once the list loads. A manual choice (already set) is never overwritten.
-  useEffect(() => {
-    if (grants.enabled && !grants.loading && grants.selectedId === null && grants.options.length > 0) {
-      grants.select(grants.options[0].id);
-    }
-  }, [grants.enabled, grants.loading, grants.selectedId, grants.options, grants.select]);
-
-  // A member with no Grant writes lite drafts; ask for this month's remaining count.
-  const memberWithoutGrant = grants.enabled && !grants.loading && grants.options.length === 0;
-  useEffect(() => {
-    if (!memberWithoutGrant) return undefined;
-    let alive = true;
-    postJson<GetUsageResponse>({ action: "get-usage" })
-      .then((res) => {
-        if (alive && res?.liteDrafts) {
-          setLiteRemaining(Math.max(0, res.liteDrafts.limit - res.liteDrafts.used));
-        }
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [memberWithoutGrant]);
+    if (initialResearchRunId) updateRunIds((cur) => addResearchRunId(cur, initialResearchRunId));
+  }, [initialResearchRunId, updateRunIds]);
 
   // 글 재료 candidates: loaded only once the section is opened (or a run is preselected),
   // best-effort; failures only leave the optional section empty.
   const [materialOpen, setMaterialOpen] = useState(false);
-  const loadMaterial = materialOpen || !!initialResearchRunId;
+  const loadMaterial = materialOpen || selectedRunIds.length > 0;
   useEffect(() => {
     if (!loadMaterial) return;
     let alive = true;
@@ -125,7 +164,8 @@ export function DraftingView({ onDraftCreated, initialResearchRunId = null }: Dr
     };
   }, [loadMaterial]);
 
-  // Read-only preview of the chosen 글 재료 (best-effort; the select stays usable on failure).
+  // Read-only preview of the most recently added 글 재료 (best-effort).
+  const researchRunId = selectedRunIds.length ? selectedRunIds[selectedRunIds.length - 1] : "";
   useEffect(() => {
     if (!researchRunId) {
       setMaterialDetail(null);
@@ -212,8 +252,12 @@ export function DraftingView({ onDraftCreated, initialResearchRunId = null }: Dr
     setMarkdown(undefined);
     setGeneralStyle(false);
     setProvenanceCount(0);
+    setExcludedRuns([]);
     setDraftTier(undefined);
     setProviderUsed(undefined);
+    setPreview("");
+    setInterruption(null);
+    setFallbackNotice(false);
     try {
       const capped = capImages(images); // defensive re-cap (Req 7.4)
       let imageKeys: string[] = [];
@@ -250,52 +294,61 @@ export function DraftingView({ onDraftCreated, initialResearchRunId = null }: Dr
 
         setStage("이미지 맥락 분석 중... (이미지 수에 따라 수분 걸릴 수 있습니다)");
         // 4. analyze-images: send keys (+ optional user description for cost-0 skip).
-        await postJson(
-          grants.withGrant({
-            action: "analyze-images",
-            images: presign.uploads.map((u, i) => {
-              const desc = capped[i].description.trim();
-              return desc ? { key: u.key, description: desc } : { key: u.key };
-            }),
+        await postJson({
+          action: "analyze-images",
+          images: presign.uploads.map((u, i) => {
+            const desc = capped[i].description.trim();
+            return desc ? { key: u.key, description: desc } : { key: u.key };
           }),
-        );
+        });
       }
 
       setStage("내 문체로 초안을 쓰는 중... (자료 검색, 문체 분석, 본문 생성 순서로 진행합니다)");
-      // 5. generate-draft: keys only, synchronous return.
-      const draft = await postJson<DraftResponse>(
-        grants.withGrant({
-          action: "generate-draft",
-          title,
-          outline,
-          notes,
-          imageKeys,
-          ...(isMember && draftProvider === "gemini" ? { draftProvider: "gemini" } : {}),
-          // research inputs are added only when selected (request is unchanged otherwise)
-          ...(researchRunId ? { researchRunId } : {}),
-          // pasted material (e.g. the copied Google AI overview) is sent only when filled in
-          ...(materialText.trim() ? { materialText: materialText.trim() } : {}),
-        }),
+      // 5. generate-draft: keys only. Streams deltas when the stream endpoint and provider support it;
+      // otherwise the unchanged synchronous call runs and its result is typed out locally.
+      const draftBody: Record<string, unknown> = {
+        title,
+        outline,
+        notes,
+        imageKeys,
+        ...(isMember && draftProvider === "gemini" ? { draftProvider: "gemini" } : {}),
+        // research runs are sent only when selected (request is unchanged otherwise)
+        ...(selectedRunIds.length ? { researchRunIds: [...selectedRunIds] } : {}),
+      };
+      let shown = "";
+      const outcome = await generateDraftStreaming(
+        draftBody,
+        () => postJson<DraftResponse>({ action: "generate-draft", ...draftBody }),
+        {
+          onDelta: (text) => {
+            shown += text;
+            setPreview(shown);
+          },
+        },
+        requestIdRef.current ?? (requestIdRef.current = newRequestId()),
       );
+      if (outcome.kind === "interrupted") {
+        // Keep what was shown separate from the reason; the draft was not saved.
+        setInterruption({ reason: outcome.reason, retryable: outcome.retryable, lastText: shown });
+        setPreview("");
+        if (!outcome.retryable) requestIdRef.current = null;
+        return;
+      }
+      requestIdRef.current = null; // finished: the next click is a new request
+      const draft = outcome.draft;
+      if (!outcome.streamed) await typeOut(draft.markdown, setPreview);
+      setPreview("");
+      setFallbackNotice(outcome.status === "completed_with_fallback");
       setProvenanceCount(draft.provenance?.sources?.length ?? 0);
+      setExcludedRuns(Array.isArray(draft.excludedResearchRuns) ? draft.excludedResearchRuns : []);
       setMarkdown(draft.markdown);
       setGeneralStyle(draft.generalStyle === true);
       setDraftTier(draft.tier);
       setProviderUsed(draft.provider ?? (draftProvider === "gemini" ? "gemini" : "bedrock"));
-      if (typeof draft.liteRemaining === "number") setLiteRemaining(draft.liteRemaining);
       onDraftCreated?.(draft.draftId);
     } catch (err) {
-      // 403 forbidden: grant options are reloaded; show the backend message.
-      if (grants.handleGrantError(err)) {
-        setError(err instanceof ApiRequestError ? err.message : String(err));
-        return;
-      }
-      // 429 quota_exceeded: this month's lite drafts are used up. Show the server text as is.
-      if (err instanceof ApiRequestError && err.code === "quota_exceeded") {
-        setLiteRemaining(0);
-        setError(err.message);
-        return;
-      }
+      // Keep the request id only for an in-progress (409) answer so the retry stays idempotent.
+      if (!(err instanceof ApiRequestError && err.status === 409)) requestIdRef.current = null;
       const msg =
         err instanceof ApiRequestError
           ? err.code === "gemini_key_unavailable" || err.code === "gemini_not_configured"
@@ -317,7 +370,6 @@ export function DraftingView({ onDraftCreated, initialResearchRunId = null }: Dr
       <p className="page-lead">제목과 개요, 메모를 적고 사진을 붙이면 학습한 문체로 초안을 만들어요. 2~5분쯤 걸립니다.</p>
 
       <form className="stack" onSubmit={submit}>
-        <GrantSelect grants={grants} />
         {isMember && (
           <fieldset aria-label="초안 provider">
             <legend>초안 provider</legend>
@@ -361,41 +413,56 @@ export function DraftingView({ onDraftCreated, initialResearchRunId = null }: Dr
               글 재료 선택하기
             </button>
           )}
-          <label className="field">
-            수집한 정보
-            <select value={researchRunId} onChange={(e) => setResearchRunId(e.target.value)}>
-              <option value="">선택 안 함</option>
-              {researchRuns.map((r) => (
-                <option key={r.runId} value={r.runId}>
-                  {materialLabel(r)}
-                </option>
-              ))}
-              {researchRunId && !researchRuns.some((r) => r.runId === researchRunId) && (
-                <option value={researchRunId}>
-                  {materialDetail?.runId === researchRunId && materialDetail.run
-                    ? materialLabel({
-                        ...materialDetail.run,
-                        keyword: materialDetail.run.keyword ?? materialDetail.summary?.keyword,
-                      })
-                    : `선택한 글 재료 (${researchRunId})`}
-                </option>
-              )}
-            </select>
-          </label>
+          <div role="group" aria-label="선택한 글 재료">
+            {selectedRunIds.length === 0 ? (
+              <p className="meta">선택한 글 재료가 없어요.</p>
+            ) : (
+              <ol className="stack">
+                {selectedRunIds.map((id) => {
+                  const label = labelForRun(id, researchRuns, materialDetail);
+                  return (
+                    <li key={id}>
+                      <span>{label}</span>{" "}
+                      <button
+                        type="button"
+                        className="btn-sm"
+                        aria-label={`글 재료 빼기: ${label}`}
+                        onClick={() => updateRunIds((cur) => cur.filter((x) => x !== id))}
+                      >
+                        −
+                      </button>
+                    </li>
+                  );
+                })}
+              </ol>
+            )}
+          </div>
           {materialDetail && materialDetail.runId === researchRunId && materialDetail.summary && (
             <MaterialPreview summary={materialDetail.summary} />
           )}
-          <label className="field">
-            붙여넣을 재료 (선택)
-            <textarea
-              aria-describedby="hint-material"
-              maxLength={8000}
-              value={materialText}
-              onChange={(e) => setMaterialText(e.target.value)}
-              placeholder="구글 AI 개요나 참고 글을 복사해서 붙여넣으세요."
-            />
-          </label>
-          <p id="hint-material" className="field-hint">붙여넣은 내용은 정보 재료로만 쓰이고, 말투 학습에는 쓰이지 않아요. 최대 8,000자.</p>
+          {researchRuns.length > 0 && (
+            <div role="group" aria-label="수집한 정보">
+              <ul className="stack">
+                {researchRuns.map((r) => {
+                  const label = materialLabel(r);
+                  return (
+                    <li key={r.runId}>
+                      <span>{label}</span>{" "}
+                      <button
+                        type="button"
+                        className="btn-sm"
+                        aria-label={`글 재료 추가: ${label}`}
+                        disabled={selectedRunIds.includes(r.runId) || selectedRunIds.length >= MAX_RESEARCH_RUNS}
+                        onClick={() => updateRunIds((cur) => addResearchRunId(cur, r.runId))}
+                      >
+                        +
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
         </fieldset>
 
         <fieldset>
@@ -437,18 +504,7 @@ export function DraftingView({ onDraftCreated, initialResearchRunId = null }: Dr
           ))}
         </fieldset>
 
-        {memberWithoutGrant && (
-          <div className="callout">
-            <Info size={16} aria-hidden="true" />
-            <p>
-              AI 서비스 토큰이 없어 저품질 초안으로 작성돼요.
-              {liteRemaining !== null && ` 이번 달 남은 횟수: ${liteRemaining}회`}
-            </p>
-          </div>
-        )}
-
-        {/* Grant list still loading: wait, so the default Grant is in place before sending. */}
-        <button type="submit" className="btn-primary btn-block" disabled={loading || grants.loading}>
+        <button type="submit" className="btn-primary btn-block" disabled={loading}>
           초안 생성
         </button>
       </form>
@@ -462,13 +518,30 @@ export function DraftingView({ onDraftCreated, initialResearchRunId = null }: Dr
         tier={draftTier}
         provider={providerUsed}
         provenanceCount={provenanceCount}
+        excludedRuns={excludedRuns}
         error={error}
+        preview={preview}
+        interruption={interruption}
+        fallbackNotice={fallbackNotice}
         copied={copied}
         onCopy={copyDraft}
         onDownload={downloadDraft}
       />
     </section>
   );
+}
+
+function labelForRun(
+  id: string,
+  runs: ResearchRunSummary[],
+  detail: { runId: string; run?: ResearchRunSummary; summary?: ResearchSummaryData } | null,
+): string {
+  const known = runs.find((r) => r.runId === id);
+  if (known) return materialLabel(known);
+  if (detail?.runId === id && detail.run) {
+    return materialLabel({ ...detail.run, keyword: detail.run.keyword ?? detail.summary?.keyword });
+  }
+  return `선택한 글 재료 (${id})`;
 }
 
 function materialLabel(r: { requestedAt?: string; keyword?: string; runId: string }): string {
@@ -533,21 +606,50 @@ function DraftResult(props: {
   tier?: DraftTier;
   provider?: DraftProvider;
   provenanceCount: number;
+  excludedRuns: ExcludedResearchRun[];
   error?: string;
+  preview: string;
+  interruption: Interruption | null;
+  fallbackNotice: boolean;
   copied: boolean;
   onCopy: (text: string) => void;
   onDownload: (text: string) => void;
 }) {
-  const { loading, stage, elapsedSeconds, markdown, generalStyle, tier, provider, provenanceCount, error, copied, onCopy, onDownload } = props;
+  const { loading, stage, elapsedSeconds, markdown, generalStyle, tier, provider, provenanceCount, excludedRuns, error, preview, interruption, fallbackNotice, copied, onCopy, onDownload } = props;
   if (loading) {
     return (
-      <div className="callout page-section" role="status">
-        <Info size={16} aria-hidden="true" />
-        <div>
-          <p>초안 생성 중...</p>
-          <p className="meta">{stage}</p>
-          <p className="meta mono">경과 시간: {elapsedSeconds}초</p>
+      <>
+        <div className="callout page-section" role="status">
+          <Info size={16} aria-hidden="true" />
+          <div>
+            <p>초안 생성 중...</p>
+            <p className="meta">{stage}</p>
+            <p className="meta mono">경과 시간: {elapsedSeconds}초</p>
+          </div>
         </div>
+        {preview && (
+          <pre className="draft-output" aria-label="초안 작성 중 미리보기">{preview}</pre>
+        )}
+      </>
+    );
+  }
+  if (interruption) {
+    return (
+      <div className="page-section">
+        <div className="callout callout-error" role="alert">
+          <CircleAlert size={16} aria-hidden="true" />
+          <p>
+            {INTERRUPTION_REASON_LABEL[interruption.reason] ?? `초안 생성이 중단되었어요. (${interruption.reason})`}{" "}
+            이 초안은 저장되지 않았어요.{" "}
+            {interruption.retryable ? "초안 생성을 다시 누르면 이어서 시도해요." : "입력을 확인해 주세요."}
+          </p>
+        </div>
+        {interruption.lastText && (
+          <>
+            <p className="meta">중단 전까지 표시된 내용 (저장되지 않음)</p>
+            <pre className="draft-output" aria-label="중단 전 표시된 본문">{interruption.lastText}</pre>
+          </>
+        )}
       </div>
     );
   }
@@ -585,8 +687,18 @@ function DraftResult(props: {
             </button>
           </div>
         </div>
+        {fallbackNotice && (
+          <p className="callout" role="status">
+            연결이 끊겨 저장된 완성본을 대신 불러왔어요.
+          </p>
+        )}
         {provenanceCount > 0 && (
           <p className="meta" role="status">글 재료 출처 {provenanceCount}건을 사용했어요. 자세한 내용은 결과 탭에서 확인하세요.</p>
+        )}
+        {excludedRuns.length > 0 && (
+          <p className="callout" role="status">
+            사용하지 못한 글 재료 {excludedRuns.length}건이 있어 제외했어요.
+          </p>
         )}
         {generalStyle && (
           <p className="callout" role="status">

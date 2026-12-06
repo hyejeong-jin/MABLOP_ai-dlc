@@ -444,6 +444,58 @@ def collect_search_results(
     return sources, calls, controls
 
 
+PROGRESS_STAGES = ("preparing", "searching", "collecting_sources", "summarizing", "saving")
+PROGRESS_TERMINALS = ("completed", "partial", "budget_exhausted", "failed")
+
+
+def terminal_status(status: str | None) -> str:
+    """Map a stored run status (``budget-exhausted``) to the event vocabulary."""
+    value = str(status or "failed").replace("-", "_")
+    return value if value in PROGRESS_TERMINALS else "failed"
+
+
+class ProgressTracker:
+    """Monotonic research progress state machine with a best-effort sink.
+
+    Stages only move forward (skipping is allowed), nothing is emitted after a
+    terminal state, and sink errors never affect the research run.
+    """
+
+    def __init__(self, sink: Callable[[dict], None] | None = None) -> None:
+        self.sink = sink
+        self.stage: str | None = None
+        self.terminal: str | None = None
+        self.version = 0
+
+    def _emit(self, event: dict) -> None:
+        self.version += 1
+        if self.sink is None:
+            return
+        try:
+            self.sink({**event, "progressVersion": self.version})
+        except Exception:  # noqa: BLE001 - progress is best-effort
+            pass
+
+    def advance(self, stage: str) -> bool:
+        if self.terminal is not None or stage not in PROGRESS_STAGES:
+            return False
+        if self.stage is not None and PROGRESS_STAGES.index(stage) <= PROGRESS_STAGES.index(self.stage):
+            return False
+        self.stage = stage
+        self._emit({"type": "stage", "stage": stage})
+        return True
+
+    def finish(self, status: str | None) -> bool:
+        if self.terminal is not None:
+            return False
+        self.terminal = terminal_status(status)
+        self._emit({"type": "terminal", "stage": self.stage, "terminalStatus": self.terminal})
+        return True
+
+    def fields(self) -> dict:
+        return {"stage": self.stage, "terminalStatus": self.terminal, "progressVersion": self.version}
+
+
 def run_research(
     links: Iterable[str | Mapping[str, str]],
     fetcher: Callable[[str], object],
@@ -458,16 +510,25 @@ def run_research(
     monotonic: Callable[[], float] | None = None,
     enrich_top: int = 0,
     enrich_limit: int = 2000,
+    progress_sink: Callable[[dict], None] | None = None,
+    progress: ProgressTracker | None = None,
 ) -> dict:
     """Run primary collection and explicitly enabled search within cost/time limits.
 
     ``enrich_top`` fetches the page body for up to that many search results so the
     summary has more than the search snippet; failures keep the snippet.
+    ``progress_sink`` receives stage events best-effort; this function stops at
+    ``collecting_sources`` and leaves summarizing/saving/terminal to the caller
+    when a shared ``progress`` tracker is passed.
     """
+    own_tracker = progress is None
+    tracker = progress if progress is not None else ProgressTracker(progress_sink)
+    tracker.advance("preparing")
     evaluator = CostBudgetEvaluator(budget, monotonic=monotonic, max_runtime_s=max_runtime_s)
     sources = collect_primary_links(
         links, fetcher, excerpt_limit=excerpt_limit, clock=clock, evaluator=evaluator
     )
+    tracker.advance("searching")
     search_limit = max_search_calls
     if evaluator.budget.maxSearchCalls is not None:
         search_limit = min(search_limit, evaluator.budget.maxSearchCalls) if search_limit else evaluator.budget.maxSearchCalls
@@ -479,6 +540,7 @@ def run_research(
         clock=clock,
         evaluator=evaluator,
     )
+    tracker.advance("collecting_sources")
     enriched = 0
     for source in search_sources:
         if enriched >= enrich_top:
@@ -519,8 +581,11 @@ def run_research(
         "partial": status == "partial" or bool(failed_primary),
         "omitted": "one or more primary links failed" if failed_primary else None,
     }
+    if own_tracker:
+        tracker.finish(status)
     return {
         "status": status,
+        "progress": tracker.fields(),
         "sources": all_sources,
         "primarySources": sources,
         "searchSources": search_sources,

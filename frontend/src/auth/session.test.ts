@@ -62,10 +62,10 @@ describe("writeSession / readSession", () => {
   });
 
   it("clearSession leaves other keys alone", () => {
-    localStorage.setItem("mablop-grant-id:alice", "g1");
+    localStorage.setItem("other-key", "v");
     writeSession(makeSession("2025-01-01T01:00:00.000Z"));
     clearSession();
-    expect(localStorage.getItem("mablop-grant-id:alice")).toBe("g1");
+    expect(localStorage.getItem("other-key")).toBe("v");
   });
 });
 
@@ -171,7 +171,7 @@ describe("purgeLegacyStorage", () => {
     expect(localStorage.length).toBe(0);
   });
 
-  it("keeps mablop-session and mablop-grant-id:* entries", () => {
+  it("keeps mablop-session and removes retired mablop-grant-id:* entries", () => {
     const session = makeSession("2025-01-01T01:00:00.000Z");
     writeSession(session);
     localStorage.setItem("mablop-grant-id:alice", "g1");
@@ -183,12 +183,12 @@ describe("purgeLegacyStorage", () => {
     purgeLegacyStorage();
 
     expect(readSession(NOW)).toEqual(session);
-    expect(localStorage.getItem("mablop-grant-id:alice")).toBe("g1");
-    expect(localStorage.getItem("mablop-grant-id:bob")).toBe("g2");
+    expect(localStorage.getItem("mablop-grant-id:alice")).toBeNull();
+    expect(localStorage.getItem("mablop-grant-id:bob")).toBeNull();
     expect(localStorage.getItem("mablop-token")).toBeNull();
     expect(localStorage.getItem("mablop-last-draft")).toBeNull();
     expect(localStorage.getItem("mablop-last-draft:alice")).toBeNull();
-    expect(localStorage.length).toBe(3);
+    expect(localStorage.length).toBe(1);
   });
 
   it("keeps unrelated keys", () => {

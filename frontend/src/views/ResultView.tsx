@@ -7,6 +7,7 @@ import { CircleAlert, Copy, Download, Info, Trash2 } from "lucide-react";
 import { postJson } from "../api";
 import type { DraftProvenance } from "../api";
 import { SourceLabel } from "../components/SourceLabel";
+import { DraftChat } from "../components/DraftChat";
 import { safeExternalUrl } from "../components/ResearchSummary";
 import { formatKst } from "../format";
 
@@ -30,6 +31,29 @@ interface GetResultResponse {
   provenance?: DraftProvenance | null;
 }
 
+// Compare display texts ignoring whitespace, case and common Markdown markers.
+export function normalizeDisplayText(text: string): string {
+  return text
+    .normalize("NFC")
+    .replace(/^\s{0,3}(?:#{1,6}|[-*+>]|\d+\.)\s+/gm, "")
+    .replace(/[*_`~]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+// The "사용한 글 재료" display text: the provenance segment texts in order.
+export function materialDisplayText(provenance: DraftProvenance | null | undefined): string {
+  const segments = Array.isArray(provenance?.segments) ? provenance!.segments! : [];
+  return segments.map((s) => s.text).join("\n");
+}
+
+// True when the Markdown body and the material text are the same content (show it once).
+export function isSameDisplayText(body: string | null | undefined, material: string): boolean {
+  const a = normalizeDisplayText(body ?? "");
+  return a !== "" && a === normalizeDisplayText(material);
+}
+
 function errorMessage(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
 }
@@ -50,6 +74,8 @@ export function ResultView({ focusDraftId = null, onFocusHandled }: ResultViewPr
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [body, setBody] = useState<string | null>(null);
   const [provenance, setProvenance] = useState<DraftProvenance | null>(null);
+  // Latest Markdown saved by the chat; replaces the opened draft's body once a turn completes.
+  const [chatMarkdown, setChatMarkdown] = useState<string | null>(null);
   const [bodyLoading, setBodyLoading] = useState(false);
   const [bodyError, setBodyError] = useState("");
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
@@ -68,7 +94,8 @@ export function ResultView({ focusDraftId = null, onFocusHandled }: ResultViewPr
     selectedRef.current = id;
     setSelectedId(id);
     setBody(null);
-    setProvenance(null);
+    setProvenance(null); // a new Draft starts without the previous provenance, source count and material panel
+    setChatMarkdown(null);
     setBodyError("");
     setCopied(false);
     setBodyLoading(true);
@@ -134,6 +161,7 @@ export function ResultView({ focusDraftId = null, onFocusHandled }: ResultViewPr
         setSelectedId(null);
         setBody(null);
         setProvenance(null);
+        setChatMarkdown(null);
         setBodyError("");
         setBodyLoading(false);
         setCopied(false);
@@ -149,9 +177,10 @@ export function ResultView({ focusDraftId = null, onFocusHandled }: ResultViewPr
 
   // native clipboard copy; no deps
   async function copy() {
-    if (!body) return;
+    const text = chatMarkdown ?? body;
+    if (!text) return;
     try {
-      await navigator.clipboard.writeText(body);
+      await navigator.clipboard.writeText(text);
       setCopied(true);
     } catch {
       setBodyError("복사하지 못했습니다. 브라우저의 클립보드 권한을 확인하세요.");
@@ -160,8 +189,9 @@ export function ResultView({ focusDraftId = null, onFocusHandled }: ResultViewPr
 
   // download raw markdown as {draftId}.md via blob url
   function download() {
-    if (!body || !selectedId) return;
-    const blob = new Blob([body], { type: "text/markdown" });
+    const text = chatMarkdown ?? body;
+    if (!text || !selectedId) return;
+    const blob = new Blob([text], { type: "text/markdown" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -174,8 +204,8 @@ export function ResultView({ focusDraftId = null, onFocusHandled }: ResultViewPr
 
   return (
     <section>
-      <h2 className="page-title">결과</h2>
-      <p className="page-lead">지금까지 만든 초안입니다. 항목을 선택하면 본문을 볼 수 있어요.</p>
+      <h2 className="page-title">본문 디벨롭하기</h2>
+      <p className="page-lead">지금까지 만든 초안입니다. 항목을 선택하면 본문을 보고, 대화로 다듬을 수 있어요.</p>
 
       {listError && (
         <div className="callout callout-error" role="alert">
@@ -284,9 +314,12 @@ export function ResultView({ focusDraftId = null, onFocusHandled }: ResultViewPr
                 </div>
               </div>
               <pre className="draft-output" aria-label="생성된 마크다운">
-                {body}
+                {chatMarkdown ?? body}
               </pre>
-              {provenance && <ProvenanceSection provenance={provenance} />}
+              {provenance && !isSameDisplayText(chatMarkdown ?? body, materialDisplayText(provenance)) && (
+                <ProvenanceSection provenance={provenance} />
+              )}
+              <DraftChat key={selectedId} draftId={selectedId} onMarkdownChange={setChatMarkdown} />
             </div>
           )}
         </div>
@@ -300,10 +333,11 @@ function ProvenanceSection({ provenance }: { provenance: DraftProvenance }) {
   const sources = Array.isArray(provenance.sources) ? provenance.sources : [];
   const segments = Array.isArray(provenance.segments) ? provenance.segments : [];
   const byId = new Map(sources.map((s) => [s.sourceId, s]));
-  if (!sources.length && !segments.length) return null;
+  if (!sources.length) return null; // no sources => no material panel (Req 5.4)
   return (
     <section className="page-section" aria-label="사용한 글 재료">
       <h3 className="section-title">사용한 글 재료</h3>
+      <p className="source-meta">출처 {sources.length}개</p>
       {segments.length > 0 && (
         <ul className="stack">
           {segments.map((seg, i) => (

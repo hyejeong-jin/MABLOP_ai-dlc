@@ -1,4 +1,4 @@
-"""Property 2 preservation baselines for research, access, and user isolation.
+﻿"""Property 2 preservation baselines for research, access, and user isolation.
 
 These tests intentionally exercise the pre-existing contracts through their public
 boundaries.  Fixtures contain synthetic data only; no credentials or prompts are
@@ -171,39 +171,19 @@ def test_existing_research_cache_hit_and_miss_are_stable(handler_module, monkeyp
     )
 
 
-def test_bedrock_grant_approval_expiry_and_owner_checks_are_unchanged(s3_bucket, create_user):
+def test_grant_records_remain_readable_but_do_not_gate_access(s3_bucket, create_user):
     owner = create_user("grant-owner")
-    other = create_user("grant-other")
     grant_id = grant_service.request({}, SimpleNamespace(user_id=owner["userId"]), now=NOW)["grant"]["id"]
-    ctx = access_controller.RequestContext("generate-draft", owner["userId"], "member", {})
-
-    with pytest.raises(MablopError) as pending:
-        access_controller.check_grant(ctx, {"grantId": grant_id}, now=NOW)
-    assert pending.value.code == "forbidden"
-
-    grant_service.admin_approve(
-        {"userId": owner["userId"], "grantId": grant_id, "expiresInDays": 7},
-        SimpleNamespace(user_id="u_aaaaaaaaaaaaaaaa"), now=NOW,
-    )
-    assert access_controller.check_grant(ctx, {"grantId": grant_id}, now=NOW + 1) is None
-
-    with pytest.raises(MablopError) as foreign:
-        access_controller.check_grant(
-            access_controller.RequestContext("generate-draft", other["userId"], "member", {}),
-            {"grantId": grant_id}, now=NOW + 1,
-        )
-    assert foreign.value.code == "forbidden"
-
-    with pytest.raises(MablopError) as expired:
-        access_controller.check_grant(ctx, {"grantId": grant_id}, now=NOW + 8 * 86400)
-    assert expired.value.code == "forbidden"
+    ctx = access_controller.RequestContext("run-research", owner["userId"], "member", {})
+    # A pending grant (or none at all) never blocks an approved member (task 6.1).
+    assert access_controller.authorize(ctx, {"grantId": grant_id}, now=NOW).tier == access_controller.TIER_QUALITY
+    assert grant_service.list_mine({}, SimpleNamespace(user_id=owner["userId"]))["grants"]
 
 
-def test_unselected_draft_provider_keeps_existing_grant_gate():
-    assert access_controller.requires_grant("generate-draft", {"kind": "draft"}, "member") is False
-    assert access_controller.requires_grant("generate-draft", {}, "member") is False
-    assert access_controller.requires_grant("generate-draft", {"grantId": "g_" + "0" * 16}, "member") is True
-
+def test_draft_authorization_ignores_grant_id():
+    ctx = access_controller.RequestContext("generate-draft", "u_1", "member", {})
+    for body in ({"kind": "draft"}, {}, {"grantId": "g_" + "0" * 16}):
+        assert access_controller.authorize(ctx, body).tier == access_controller.TIER_QUALITY
 
 @settings(max_examples=20, deadline=None)
 @given(st.lists(st.sampled_from(LINKS), min_size=0, max_size=5))

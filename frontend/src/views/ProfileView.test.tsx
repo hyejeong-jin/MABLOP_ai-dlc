@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { render, screen, fireEvent, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ProfileView } from "./ProfileView";
 import * as api from "../api";
@@ -25,31 +25,8 @@ vi.mock("../auth/AuthContext", () => ({
 type Body = Record<string, unknown>;
 type Handler = (body: Body) => unknown;
 
-interface Grant {
-  id: string;
-  status: string;
-  purpose: string | null;
-  requestedAt: string;
-  decidedAt: string | null;
-  expiresAt: string | null;
-  expired: boolean;
-}
-
 const ME = { loginId: "alice01", name: "앨리스", role: "member" };
 const LEARNING = { processedPosts: 3, chunks: 12, updatedAt: "2025-01-02T03:04:05.678Z" };
-
-function grant(over: Partial<Grant> = {}): Grant {
-  return {
-    id: "g_0000000000000001",
-    status: "approved",
-    purpose: null,
-    requestedAt: "2025-01-02T03:04:05.678Z",
-    decidedAt: null,
-    expiresAt: null,
-    expired: false,
-    ...over,
-  };
-}
 
 // Routes postJson by action and records every body. Unlisted actions resolve with sensible defaults.
 function wireApi(handlers: Record<string, Handler> = {}) {
@@ -63,8 +40,6 @@ function wireApi(handlers: Record<string, Handler> = {}) {
         return ME;
       case "get-learning-status":
         return LEARNING;
-      case "grant-list-mine":
-        return { grants: [] };
       default:
         return {};
     }
@@ -96,10 +71,6 @@ function type(label: string, value: string) {
 
 function passwordForm(): HTMLFormElement {
   return screen.getByRole("button", { name: "비밀번호 변경" }).closest("form") as HTMLFormElement;
-}
-
-function grantForm(): HTMLFormElement {
-  return screen.getByRole("button", { name: "사용 권한 신청" }).closest("form") as HTMLFormElement;
 }
 
 function fillPasswords(current: string, next: string, confirm: string) {
@@ -307,169 +278,18 @@ test("has no draft list or account deletion (the monthly usage section is allowe
   expect(screen.queryByRole("button", { name: /삭제/ })).toBeNull();
 });
 
-test("members see the AI 서비스 토큰 사용 권한 section; admins do not", async () => {
-  const memberCalls = wireApi();
-  const first = render(<ProfileView />);
-  expect(await screen.findByRole("region", { name: "AI 서비스 토큰 사용 권한" })).toBeInTheDocument();
-  await waitFor(() => expect(actions(memberCalls, "grant-list-mine")).toHaveLength(1));
-  first.unmount();
-  vi.restoreAllMocks();
+test("neither members nor admins see a token grant section or request any grant action", async () => {
+  for (const role of ["member", "admin"]) {
+    auth.user = { loginId: "u1", name: "사용자", role };
+    const calls = wireApi();
+    const view = render(<ProfileView />);
+    await screen.findByText("앨리스");
 
-  auth.user = { loginId: "root", name: "관리자", role: "admin" };
-  const adminCalls = wireApi();
-  render(<ProfileView />);
-  await screen.findByText("앨리스");
-
-  expect(screen.queryByRole("region", { name: "AI 서비스 토큰 사용 권한" })).toBeNull();
-  expect(screen.queryByText("AI 서비스 토큰 사용 권한")).toBeNull();
-  expect(screen.queryByRole("button", { name: "사용 권한 신청" })).toBeNull();
-  expect(actions(adminCalls, "grant-list-mine")).toHaveLength(0);
-});
-
-test("the purpose input is optional and limited to 100 characters", async () => {
-  wireApi();
-  render(<ProfileView />);
-  await screen.findByText("아직 신청한 사용 권한이 없습니다.");
-
-  const purpose = field("사용 목적");
-  expect(purpose).toHaveAttribute("maxlength", "100");
-  expect(purpose).not.toBeRequired();
-});
-
-test("requesting a grant sends the trimmed purpose, clears the form and reloads the list", async () => {
-  let listed: Grant[] = [];
-  const calls = wireApi({
-    "grant-list-mine": () => ({ grants: listed }),
-    "grant-request": () => {
-      listed = [grant({ id: "g_0000000000000002", status: "requested", purpose: "블로그 초안" })];
-      return { id: "g_0000000000000002" };
-    },
-  });
-  render(<ProfileView />);
-  await screen.findByText("아직 신청한 사용 권한이 없습니다.");
-
-  type("사용 목적", "  블로그 초안  ");
-  fireEvent.submit(grantForm());
-
-  expect(await screen.findByText("승인 대기 중인 신청이 있습니다.")).toBeInTheDocument();
-  expect(actions(calls, "grant-request")).toEqual([{ action: "grant-request", purpose: "블로그 초안" }]);
-  expect(actions(calls, "grant-list-mine")).toHaveLength(2);
-  expect(field("사용 목적").value).toBe("");
-  const list = screen.getByRole("list", { name: "사용 권한 신청 내역" });
-  expect(within(list).getByText("대기")).toBeInTheDocument();
-  expect(within(list).getByText("블로그 초안")).toBeInTheDocument();
-});
-
-test("a whitespace-only purpose is sent as null", async () => {
-  const calls = wireApi();
-  render(<ProfileView />);
-  await screen.findByText("아직 신청한 사용 권한이 없습니다.");
-
-  type("사용 목적", "     ");
-  fireEvent.submit(grantForm());
-
-  await waitFor(() => expect(actions(calls, "grant-request")).toHaveLength(1));
-  expect(actions(calls, "grant-request")[0]).toEqual({ action: "grant-request", purpose: null });
-});
-
-test("shows the five status badges, request time in KST and the approval expiry date", async () => {
-  const requestedAt = "2025-01-02T03:04:05.678Z";
-  wireApi({
-    "grant-list-mine": () => ({
-      grants: [
-        grant({ id: "g_0000000000000001", status: "requested", requestedAt }),
-        grant({ id: "g_0000000000000002", status: "approved", expiresAt: "2025-01-31T16:00:00.000Z" }),
-        grant({ id: "g_0000000000000003", status: "rejected" }),
-        grant({ id: "g_0000000000000004", status: "revoked" }),
-        grant({ id: "g_0000000000000005", status: "approved", expired: true, expiresAt: "2024-12-01T00:00:00.000Z" }),
-      ],
-    }),
-  });
-  render(<ProfileView />);
-
-  const list = await screen.findByRole("list", { name: "사용 권한 신청 내역" });
-  const rows = within(list).getAllByRole("listitem");
-  expect(rows).toHaveLength(5);
-  const labels = rows.map((row) => row.querySelector(".badge")?.textContent);
-  expect(labels).toEqual(["대기", "승인", "거절", "폐기", "만료"]);
-
-  expect(within(rows[0]).getByText(`신청 ${formatKst(requestedAt)}`)).toBeInTheDocument();
-  // 2025-01-31T16:00Z is already 2025-02-01 in KST.
-  expect(within(rows[1]).getByText("만료일 2025-02-01")).toBeInTheDocument();
-  expect(within(rows[2]).queryByText(/만료일/)).toBeNull();
-});
-
-test("a pending request disables the form and shows the guidance", async () => {
-  wireApi({
-    "grant-list-mine": () => ({ grants: [grant({ status: "requested", purpose: "대기 중 목적" })] }),
-  });
-  render(<ProfileView />);
-
-  expect(await screen.findByText("승인 대기 중인 신청이 있습니다.")).toBeInTheDocument();
-  expect(field("사용 목적")).toBeDisabled();
-  expect(screen.getByRole("button", { name: "사용 권한 신청" })).toBeDisabled();
-});
-
-test("without a pending request the form stays enabled and has no guidance", async () => {
-  wireApi({ "grant-list-mine": () => ({ grants: [grant({ status: "rejected" })] }) });
-  render(<ProfileView />);
-
-  await screen.findByText("거절");
-  expect(field("사용 목적")).toBeEnabled();
-  expect(screen.getByRole("button", { name: "사용 권한 신청" })).toBeEnabled();
-  expect(screen.queryByText("승인 대기 중인 신청이 있습니다.")).toBeNull();
-});
-
-test("an empty grant list shows the guidance", async () => {
-  wireApi();
-  render(<ProfileView />);
-
-  expect(await screen.findByText("아직 신청한 사용 권한이 없습니다.")).toBeInTheDocument();
-  expect(screen.queryByRole("list", { name: "사용 권한 신청 내역" })).toBeNull();
-});
-
-test("a grant list failure shows an alert inside the section and keeps the rest of the page", async () => {
-  wireApi({
-    "grant-list-mine": () => {
-      throw new ApiRequestError(500, "internal_error", "권한 목록 오류");
-    },
-  });
-  render(<ProfileView />);
-
-  const section = await screen.findByRole("region", { name: "AI 서비스 토큰 사용 권한" });
-  expect(await within(section).findByRole("alert")).toHaveTextContent("권한 목록 오류");
-  expect(within(section).queryByText("아직 신청한 사용 권한이 없습니다.")).toBeNull();
-  expect(await screen.findByText("앨리스")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "비밀번호 변경" })).toBeInTheDocument();
-});
-
-test("a failed grant request shows the backend message in the section", async () => {
-  wireApi({
-    "grant-request": () => {
-      throw new ApiRequestError(400, "bad_request", "이미 승인 대기 중인 신청이 있습니다.");
-    },
-  });
-  render(<ProfileView />);
-  await screen.findByText("아직 신청한 사용 권한이 없습니다.");
-
-  fireEvent.submit(grantForm());
-
-  const section = screen.getByRole("region", { name: "AI 서비스 토큰 사용 권한" });
-  expect(await within(section).findByRole("alert")).toHaveTextContent("이미 승인 대기 중인 신청이 있습니다.");
-});
-
-test("a grant request failure without a backend message shows the Korean fallback", async () => {
-  wireApi({
-    "grant-request": () => {
-      throw new TypeError("Failed to fetch");
-    },
-  });
-  render(<ProfileView />);
-  await screen.findByText("아직 신청한 사용 권한이 없습니다.");
-
-  fireEvent.submit(grantForm());
-
-  expect(
-    await screen.findByText("사용 권한을 신청하지 못했습니다. 잠시 후 다시 시도하세요."),
-  ).toBeInTheDocument();
+    expect(screen.queryByText("AI 서비스 토큰 사용 권한")).toBeNull();
+    expect(screen.queryByRole("button", { name: "사용 권한 신청" })).toBeNull();
+    expect(actions(calls, "grant-list-mine")).toHaveLength(0);
+    expect(actions(calls, "grant-request")).toHaveLength(0);
+    view.unmount();
+    vi.restoreAllMocks();
+  }
 });

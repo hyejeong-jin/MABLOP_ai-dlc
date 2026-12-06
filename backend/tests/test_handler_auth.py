@@ -1,4 +1,4 @@
-"""Handler auth unit tests (user-auth-admin Req 17.4, 20.7, 16.7, 17.9).
+﻿"""Handler auth unit tests (user-auth-admin Req 17.4, 20.7, 16.7, 17.9).
 
 Checks the DISPATCH / AUTH_SCOPE_ACTIONS / ADMIN_ONLY_ACTIONS / BEDROCK_ACTIONS tables against
 literal action lists, that no refresh action exists, that a grantId in a header or query string
@@ -120,13 +120,17 @@ def _body(resp):
 
 def test_dispatch_contains_the_eight_legacy_and_twentyone_new_actions(h):
     assert len(NEW_ACTIONS) == 42
-    assert set(h.DISPATCH) == LEGACY_ACTIONS | NEW_ACTIONS
+    import chat_service
+
+    assert set(h.DISPATCH) == LEGACY_ACTIONS | NEW_ACTIONS | chat_service.CHAT_ACTIONS
     assert all(callable(fn) for fn in h.DISPATCH.values())
 
 
 def test_auth_scope_actions_are_exactly_the_twentyone_new_actions(h):
-    assert h.AUTH_SCOPE_ACTIONS == frozenset(NEW_ACTIONS)
-    assert len(h.AUTH_SCOPE_ACTIONS) == 42
+    import chat_service
+
+    assert h.AUTH_SCOPE_ACTIONS == frozenset(NEW_ACTIONS) | chat_service.CHAT_ACTIONS
+    assert len(h.AUTH_SCOPE_ACTIONS) == 42 + 6
     assert h.AUTH_SCOPE_ACTIONS.isdisjoint(LEGACY_ACTIONS)
 
 
@@ -135,17 +139,15 @@ def test_admin_only_and_bedrock_action_sets(h):
 
     assert access_controller.ADMIN_ONLY_ACTIONS == frozenset(ADMIN_ONLY)
     assert len(access_controller.ADMIN_ONLY_ACTIONS) == 21
-    assert access_controller.BEDROCK_ACTIONS == frozenset(BEDROCK)
-    assert len(access_controller.BEDROCK_ACTIONS) == 6
+    assert not hasattr(access_controller, "BEDROCK_ACTIONS")  # Grant gate removed (task 6.1)
     assert access_controller.ADMIN_ONLY_ACTIONS <= set(h.DISPATCH)
-    assert access_controller.BEDROCK_ACTIONS <= set(h.DISPATCH)
 
 
 def test_no_refresh_action_exists(h):
     import access_controller
 
     for table in (h.DISPATCH, h.AUTH_SCOPE_ACTIONS, access_controller.ADMIN_ONLY_ACTIONS,
-                  access_controller.BEDROCK_ACTIONS, access_controller.AUTH_EXEMPT_ACTIONS):
+                  access_controller.AUTH_EXEMPT_ACTIONS):
         assert not [a for a in table if "refresh" in a or "renew" in a]
 
 
@@ -174,7 +176,7 @@ def member_with_grant(h, create_user, make_session_token):
     return SimpleNamespace(token=make_session_token(member), grant_id=grant_id)
 
 
-def test_grant_id_in_header_or_query_is_ignored_and_gives_403(h, monkeypatch, member_with_grant):
+def test_grant_id_in_header_or_query_is_ignored_and_never_required(h, monkeypatch, member_with_grant):
     import style_learner
 
     monkeypatch.setattr(style_learner, "learn_style", lambda *a, **k: {"ok": True})
@@ -187,10 +189,10 @@ def test_grant_id_in_header_or_query_is_ignored_and_gives_403(h, monkeypatch, me
         _event(body, member_with_grant.token, headers={"grantId": gid}, query={"grantId": gid}),
     ):
         resp = h.handler(event)
-        assert resp["statusCode"] == 403
-        assert _body(resp)["error"] == {"code": "forbidden", "message": GRANT_REQUIRED_MSG}
+        assert resp["statusCode"] == 200
+        assert _body(resp) == {"ok": True}
 
-    # the same Grant in the body is accepted
+    # a grantId in the body is ignored too
     resp = h.handler(_event({**body, "grantId": gid}, member_with_grant.token))
     assert resp["statusCode"] == 200
     assert _body(resp) == {"ok": True}

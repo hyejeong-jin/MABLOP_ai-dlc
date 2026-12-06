@@ -233,17 +233,14 @@ ADMIN_BLOCKED_ACTIONS = frozenset(
         "get-voc",
         "update-voc",
         "archive-voc",
+        "create-draft-session",
+        "get-draft-session",
+        "list-draft-sessions",
+        "send-chat-turn",
+        "resume-chat-turn",
+        "delete-draft-session",
     }
 )
-
-# Actions that call Bedrock (directly or through learn_style) (Req 20.1).
-BEDROCK_ACTIONS = frozenset(
-    {
-        "learn-style", "analyze-images", "generate-draft", "rebuild-from-stored", "get-result",
-        "run-research",
-    }
-)
-
 
 @dataclass(frozen=True)
 class RequestContext:
@@ -334,52 +331,12 @@ def check_request(headers: dict, body, now: float = None) -> RequestContext:
         raise MablopError("internal_error", auth_messages.INTERNAL)
 
 
-def _grant_claimed(body) -> bool:
-    """True when the request names a grant (grantId is present and not null)."""
-    return isinstance(body, dict) and body.get("grantId") is not None
-
-
-def requires_grant(action, body, role) -> bool:
-    """Pure predicate: a member calling a Bedrock action (except get-result kind=draft) needs a Grant.
-
-    generate-draft is the lite-tier exception (Req 15.1): a member who names no grant is allowed
-    and gets tier lite (see authorize). A member who names a grantId must present a verified one.
-    """
-    if role != "member" or action not in BEDROCK_ACTIONS:
-        return False
-    if action == "get-result" and isinstance(body, dict) and body.get("kind") == "draft":
-        return False
-    if action == "generate-draft":
-        return _grant_claimed(body)
-    return True
-
-
-def check_grant(ctx: RequestContext, body: dict, now: float = None) -> None:
-    """Verify the body's grantId for the acting user; identical 403 for every failure cause (Req 20)."""
-    import time
-
-    if not requires_grant(ctx.action, body, ctx.role):
-        return
-    if now is None:
-        now = time.time()
-    grant_id = body.get("grantId") if isinstance(body, dict) else None
-    import grant_service
-
-    if not grant_service.verify(ctx.user_id, grant_id, int(now * 1000)):
-        import auth_log
-
-        auth_log.log("grant", "blocked", ctx.user_id)
-        raise MablopError("forbidden", auth_messages.GRANT_REQUIRED)
-
-
 def authorize(ctx: RequestContext, body, now: float = None) -> RequestContext:
-    """Grant gate plus the server-decided draft tier (Req 15.1, 15.2). Returns ctx with `tier` set.
+    """Approval-based authorization (Req 10.1~10.7). Returns ctx with the server-decided `tier`.
 
-    check_grant runs first, so a named grantId is verified and a failure is the same 403 as before.
-    A member's generate-draft that names no grant is tier lite. Admins and verified members are quality.
-    The tier depends only on the verified request, never on the body's `tier` field.
+    check_request already verified the Session_Token, the active account and the
+    role / per-action role gates. No Grant is consulted here: body `grantId`, `role`,
+    `userId` and `tier` are ignored. Every approved account uses the same (quality) tier.
+    The usage_meter lite quota stays available for lite-tier callers but nothing here selects it.
     """
-    check_grant(ctx, body, now)
-    if ctx.action == "generate-draft" and ctx.role == "member" and not _grant_claimed(body):
-        return replace(ctx, tier=TIER_LITE)
     return replace(ctx, tier=TIER_QUALITY)

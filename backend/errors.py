@@ -14,6 +14,10 @@ STATUS = {
     "partial_result": 206,  # reserved for callers that expose partial results as an error
     "body_too_large": 413,  # body length (5.4)
     "bedrock_error": 502,  # Bedrock upstream
+    "conflict": 409,  # turn sequence / concurrent write conflict (chat)
+    "provider_error": 502,  # chat provider failed; saved state is unchanged
+    "provider_schema_invalid": 502,  # chat provider returned an unusable result
+    "configuration_error": 500,  # Role_Markdown unreadable/invalid; operator fix, not retryable
     "internal_error": 500,  # other
 }
 
@@ -21,10 +25,12 @@ STATUS = {
 class MablopError(Exception):
     """Carries an error code the handler maps to a status + error body."""
 
-    def __init__(self, code, message=""):
+    def __init__(self, code, message="", retryable=None, reason=None):
         super().__init__(message or code)
         self.code = code
         self.message = message or code
+        self.retryable = retryable  # optional: whether the caller may retry later
+        self.reason = reason  # optional policy reason code (e.g. provider quota)
 
     @property
     def status(self):
@@ -32,9 +38,14 @@ class MablopError(Exception):
         return STATUS.get(self.code, 500)
 
 
-def error_body(code, message=""):
-    """Common error body: {"error": {"code","message"}}."""
-    return {"error": {"code": code, "message": message or code}}
+def error_body(code, message="", retryable=None, reason=None):
+    """Common error body: {"error": {"code","message"}}; retryable/reason only when given."""
+    body = {"error": {"code": code, "message": message or code}}
+    if retryable is not None:
+        body["error"]["retryable"] = bool(retryable)
+    if reason:
+        body["error"]["reason"] = reason
+    return body
 
 
 def response(status, body):
@@ -52,4 +63,6 @@ def error_response(err):
         code, message = err.code, err.message
     else:
         code, message = "internal_error", str(err)
+    if isinstance(err, MablopError):
+        return response(STATUS.get(code, 500), error_body(code, message, err.retryable, err.reason))
     return response(STATUS.get(code, 500), error_body(code, message))

@@ -21,6 +21,8 @@ export const SESSION_KEY = "mablop-session";
 // removal (Req 10.2, 23.10 read as "no component reads or writes them").
 const LEGACY_TOKEN_KEY = "mablop-token";
 const LEGACY_DRAFT_KEY_PREFIX = "mablop-last-draft";
+// AI token Grants were retired: the per-user selection key is only removed.
+const LEGACY_GRANT_KEY_PREFIX = "mablop-grant-id:";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -120,7 +122,8 @@ export function clearSession(): void {
 }
 
 // Removes the old shared-token entry and every entry whose key starts with the
-// legacy draft-copy prefix. Other keys (mablop-session, mablop-grant-id:*) stay.
+// legacy draft-copy prefix or the retired Grant-selection prefix. Other keys
+// (mablop-session) stay.
 export function purgeLegacyStorage(): void {
   const store = storage();
   if (!store) return;
@@ -129,7 +132,7 @@ export function purgeLegacyStorage(): void {
     const doomed: string[] = [];
     for (let i = 0; i < store.length; i += 1) {
       const key = store.key(i);
-      if (key !== null && key.startsWith(LEGACY_DRAFT_KEY_PREFIX)) {
+      if (key !== null && (key.startsWith(LEGACY_DRAFT_KEY_PREFIX) || key.startsWith(LEGACY_GRANT_KEY_PREFIX))) {
         doomed.push(key);
       }
     }

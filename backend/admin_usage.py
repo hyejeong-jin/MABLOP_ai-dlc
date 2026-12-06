@@ -45,6 +45,30 @@ def _row(provider: str, model: str, value: Mapping[str, Any], *, default_status:
     }
 
 
+def _legacy_bedrock_value(model: str, value: Mapping[str, Any]) -> dict:
+    """Price a legacy token-only Bedrock row from the registered price table, read-only.
+
+    Legacy rows carry no cost; a model with no registered price stays unregistered
+    rather than being counted as zero.
+    """
+    result = dict(value)
+    if result.get("pricingStatus") or result.get("estimatedUsd") is not None:
+        return result
+    try:
+        import usage_meter
+        price = usage_meter._price_for(model)
+    except Exception:  # noqa: BLE001 - pricing lookup must not break the summary
+        price = None
+    if price is None:
+        result["pricingStatus"] = "unregistered"
+        result["estimatedUsd"] = None
+        return result
+    tin, tout = _number(result.get("inputTokens")), _number(result.get("outputTokens"))
+    result["pricingStatus"] = "registered"
+    result["estimatedUsd"] = round((tin * price["input"] + tout * price["output"]) / 1_000_000, 6)
+    return result
+
+
 def ledger_rows(document: Mapping[str, Any] | None) -> list[dict]:
     """Read the new ledger and legacy usage blocks without duplicating rows."""
     document = document if isinstance(document, Mapping) else {}
@@ -61,6 +85,7 @@ def ledger_rows(document: Mapping[str, Any] | None) -> list[dict]:
     # Legacy blocks are only used when no canonical row exists for that key.
     for model, value in (document.get("models") or {}).items():
         if isinstance(value, Mapping) and ("bedrock", str(model)) not in rows:
+            value = _legacy_bedrock_value(str(model), value)
             rows[("bedrock", str(model))] = _row("bedrock", str(model), value,
                 default_status="registered" if value.get("priced") is not False else "unregistered")
     for block_name, default_provider in (("researchByProvider", "research"), ("draftsByProvider", "unknown")):
@@ -75,6 +100,25 @@ def ledger_rows(document: Mapping[str, Any] | None) -> list[dict]:
             if (provider, model) not in rows:
                 rows[(provider, model)] = _row(provider, model, value)
     return sorted(rows.values(), key=lambda item: (item["provider"], item["modelId"]))
+
+
+def feature_rows(document: Mapping[str, Any] | None) -> list[dict]:
+    """Per feature/provider/model rows from the additive ``usageByFeature`` block.
+
+    Months recorded before the block existed have no feature rows; their provider/model
+    totals stay available through ledger_rows. Unregistered prices keep estimatedUsd None.
+    """
+    document = document if isinstance(document, Mapping) else {}
+    block = document.get("usageByFeature") or {}
+    rows = []
+    if isinstance(block, Mapping):
+        for value in block.values():
+            if not isinstance(value, Mapping):
+                continue
+            row = _row(str(value.get("provider") or "unknown"), str(value.get("modelId") or "unknown"), value)
+            row["feature"] = str(value.get("feature") or "unknown")
+            rows.append(row)
+    return sorted(rows, key=lambda item: (item["feature"], item["provider"], item["modelId"]))
 
 
 def aggregate_usage(document: Mapping[str, Any] | None) -> dict:
@@ -189,4 +233,4 @@ def admin_cost_summary(month: str, user_records: Iterable[Mapping[str, Any]] | N
 aggregate = aggregate_usage
 normalize_ledger = ledger_rows
 
-__all__ = ["ledger_rows", "aggregate_usage", "aggregate", "normalize_ledger", "admin_cost_summary"]
+__all__ = ["ledger_rows", "feature_rows", "aggregate_usage", "aggregate", "normalize_ledger", "admin_cost_summary"]

@@ -870,3 +870,11 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent);
 .card > form.stack { gap: 16px; }
 select, input:not([type="checkbox"]):not([type="file"]):not([type="radio"]) { min-height: 44px; }
 .field-group > .field-hint { margin-top: 2px; }
+
+/* One heading marker for every page and section title (user brief: all titles carry the
+   green bar). The bar sits on the heading text, not on a rounded box. */
+.page-title, .section-title, .research-card-title {
+  padding-left: 10px;
+  border-left: 3px solid var(--accent);
+  line-height: 1.35;
+}

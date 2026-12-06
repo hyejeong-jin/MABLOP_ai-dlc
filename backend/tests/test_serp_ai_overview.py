@@ -98,15 +98,8 @@ def test_handler_continues_when_serp_request_fails(monkeypatch):
     assert handler._collect_ai_overview("부케") == (None, ["serp_request_failed"])
 
 
-def test_pasted_material_is_a_user_input_item():
-    entry = drafting_engine._material_entry({"materialText": "  구글 AI 개요 내용  "})
-    assert entry == {"vocId": "pasted-material", "body": "구글 AI 개요 내용", "sourceLabel": "user-input"}
-    assert drafting_engine._material_entry({}) is None
-    assert drafting_engine._material_entry({"materialText": "   "}) is None
-
-
-def test_pasted_material_is_capped_at_8000_chars():
-    with pytest.raises(MablopError):
-        drafting_engine._material_entry({"materialText": "가" * 8001})
-    with pytest.raises(MablopError):
-        drafting_engine._material_entry({"materialText": 123})
+def test_pasted_material_is_rejected_as_deprecated():
+    for payload in ({"materialText": "구글 AI 개요 내용"}, {"materialText": ""}, {"researchRunId": "run_x"}):
+        with pytest.raises(MablopError) as info:
+            drafting_engine.generate_draft({"title": "t", **payload})
+        assert info.value.code == "bad_request"

@@ -15,9 +15,8 @@ import {
   type ResearchSummaryData,
   type ResearchUsage,
 } from "../api";
+import { ResearchProgress } from "../components/ResearchProgress";
 import { ResearchSummary, safeExternalUrl } from "../components/ResearchSummary";
-import { GrantSelect } from "../grants/GrantSelect";
-import { useGrants } from "../grants/useGrants";
 import { formatKstDateTime } from "../format";
 
 export const MAX_LINKS = 5;
@@ -167,11 +166,11 @@ interface ResearchViewProps {
 }
 
 export function ResearchView({ onUseInDraft }: ResearchViewProps = {}) {
-  const grants = useGrants();
   const [keyword, setKeyword] = useState("");
   const [links, setLinks] = useState<string[]>([]);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [runError, setRunError] = useState<string | null>(null);
   const [result, setResult] = useState<ResearchRunResult | null>(null);
   const [recent, setRecent] = useState<ResearchRunSummary[]>([]);
   const [recentError, setRecentError] = useState<string | null>(null);
@@ -203,13 +202,14 @@ export function ResearchView({ onUseInDraft }: ResearchViewProps = {}) {
 
     const req: ResearchRunRequest = { keyword: keyword.trim(), links: links.map((l) => l.trim()) };
     setError(null);
+    setRunError(null);
     setRunning(true);
     try {
-      setResult(await runResearch(grants.withGrant({ ...req }) as unknown as ResearchRunRequest & { grantId?: string }));
+      setResult(await runResearch(req));
       void loadRecent();
     } catch (err) {
-      grants.handleGrantError(err);
       setError(errMsg(err));
+      setRunError(errMsg(err));
     } finally {
       setRunning(false);
     }
@@ -246,14 +246,13 @@ export function ResearchView({ onUseInDraft }: ResearchViewProps = {}) {
   return (
     <div className="research-stack">
       <header>
-        <h2>글 재료 수집</h2>
+        <h2 className="page-title">글 재료 수집</h2>
         <p id="research-guide" className="source-meta">
           키워드를 웹에서 검색해 나온 결과를 정리해 드려요. 이 내용은 말투 학습에 쓰이지 않아요.
         </p>
       </header>
 
       <form className="research-card" onSubmit={submit} noValidate aria-describedby="research-guide">
-        <GrantSelect grants={grants} />
         <div className="research-input-row">
           <div className="research-keyword">
             <label htmlFor="research-keyword">키워드</label>
@@ -267,7 +266,7 @@ export function ResearchView({ onUseInDraft }: ResearchViewProps = {}) {
               disabled={running}
             />
           </div>
-          <button type="submit" className="btn-primary" disabled={running || !grants.canCallBedrock}>
+          <button type="submit" className="btn-primary" disabled={running}>
             {running ? "수집 중..." : "자료 수집하기"}
           </button>
         </div>
@@ -320,6 +319,20 @@ export function ResearchView({ onUseInDraft }: ResearchViewProps = {}) {
           </p>
         )}
       </form>
+
+      {(running || runError || result) && (
+        <ResearchProgress
+          running={running}
+          stage={runError || running ? null : result?.stage}
+          terminalStatus={runError || running ? null : result?.terminalStatus}
+          failed={!!runError}
+          errorMessage={runError}
+          retryable
+          onRetry={() => void submit({ preventDefault() {} } as FormEvent)}
+          sourceCount={result && !running && !runError ? result.sources.length : undefined}
+          usage={result && !running && !runError ? result.usage : undefined}
+        />
+      )}
 
       <section className="research-card research-result" aria-label="수집 결과">
         <div className="research-status-line" role="status">

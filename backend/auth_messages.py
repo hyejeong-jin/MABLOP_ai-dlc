@@ -63,6 +63,7 @@ GRANT_NOT_FOUND = "대상 권한을 찾을 수 없습니다."
 GRANT_NEED_REQUESTED_APPROVE = "승인 대기 상태의 권한만 승인할 수 있습니다."
 GRANT_NEED_REQUESTED_REJECT = "승인 대기 상태의 권한만 거절할 수 있습니다."
 GRANT_NEED_APPROVED_REVOKE = "승인된 권한만 폐기할 수 있습니다."
+# Deprecated (task 6.1): no longer raised by member service access; kept for Grant-record compatibility.
 GRANT_REQUIRED = "Bedrock 사용 권한이 필요합니다. 마이페이지에서 신청하세요."
 
 # --- Lite-tier draft quota (Req 15.2) ---

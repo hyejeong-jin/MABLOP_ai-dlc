@@ -24,21 +24,6 @@ vi.mock("../auth/AuthContext", () => ({
   }),
 }));
 
-const GRANT = {
-  id: "g1",
-  status: "approved",
-  purpose: null,
-  requestedAt: "2025-01-01T00:00:00Z",
-  decidedAt: "2025-01-02T00:00:00Z",
-  expiresAt: "2025-02-01T00:00:00Z",
-  expired: false,
-};
-
-async function selectGrant() {
-  await screen.findByRole("option", { name: /^AI 서비스 토큰 사용 권한 · / });
-  fireEvent.change(screen.getByLabelText("AI 서비스 토큰 사용 권한"), { target: { value: "g1" } });
-}
-
 // canvas is dead in jsdom -> resizeImage returns a tiny blob (same stub as the sibling test).
 beforeEach(() => {
   auth.user = { loginId: "member1", name: "멤버", role: "member" };
@@ -59,8 +44,7 @@ afterEach(() => {
 function wireApi() {
   const calls: Record<string, unknown>[] = [];
   vi.spyOn(api, "postJson").mockImplementation(async (body) => {
-    if (body.action === "grant-list-mine") return { grants: [GRANT] } as never;
-    calls.push(body); // grant-list-mine is not part of the drafting flow
+    calls.push(body);
     switch (body.action) {
       case "issue-presigned-urls": {
         const files = body.files as { filename: string }[];
@@ -109,7 +93,6 @@ test("never retains or uploads more than MAX_IMAGES, however many are attached",
   vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 200 }));
 
   render(<DraftingView />);
-  await selectGrant();
   fireEvent.change(screen.getByLabelText("제목"), { target: { value: "제목" } });
 
   const n = images.MAX_IMAGES + 7; // comfortably over the cap
@@ -135,7 +118,6 @@ test("every backend payload is JSON-serializable and holds no binary (keys only)
   vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 200 }));
 
   render(<DraftingView />);
-  await selectGrant();
   fireEvent.change(screen.getByLabelText("제목"), { target: { value: "제목" } });
   attach([makeFile("a.jpg"), makeFile("b.jpg")]);
   fireEvent.change(screen.getByLabelText("이미지 설명 1"), {

@@ -29,8 +29,6 @@ function defaultReply(body: Body): Reply {
       return { data: { processedPosts: 0, chunks: 0, posts: [] } };
     case "get-me":
       return { data: { loginId: "user1", name: "사용자" } };
-    case "grant-list-mine":
-      return { data: { grants: [] } };
     case "list-research-runs":
       return { data: { runs: [] } };
     case "list-drafts":
@@ -167,7 +165,7 @@ test("logout from 마이페이지 clears the session and returns to the login sc
   expect(screen.queryByText(SESSION_EXPIRED)).not.toBeInTheDocument();
 });
 
-test("startup removes legacy keys and keeps the session and grant selection", () => {
+test("startup removes legacy keys and retired grant selections and keeps the session", () => {
   seedSession("member");
   localStorage.setItem("mablop-token", "old-shared-token");
   localStorage.setItem("mablop-last-draft", "x");
@@ -181,8 +179,8 @@ test("startup removes legacy keys and keeps the session and grant selection", ()
   expect(localStorage.getItem("mablop-last-draft")).toBeNull();
   expect(localStorage.getItem("mablop-last-draft:abc")).toBeNull();
   expect(localStorage.getItem(SESSION_KEY)).not.toBeNull();
-  expect(localStorage.getItem("mablop-grant-id:user1")).toBe("g1");
-  expect(localStorage.getItem("mablop-grant-id:other")).toBe("g2");
+  expect(localStorage.getItem("mablop-grant-id:user1")).toBeNull();
+  expect(localStorage.getItem("mablop-grant-id:other")).toBeNull();
   expect(screen.getByRole("navigation", { name: "주요 기능" })).toBeInTheDocument();
 });
 
@@ -210,17 +208,8 @@ test("the 관리 tab is shown to admins and hidden from members", () => {
 });
 
 test("a draftId from 초안 작성 is handed to 결과 once and then cleared", async () => {
-  // Admins no longer see the member 초안 작성 tab, so a member with an approved Grant drives this flow.
+  // Admins no longer see the member 초안 작성 tab, so an approved member drives this flow without any Grant.
   seedSession("member");
-  const grant = {
-    id: "g1",
-    status: "approved",
-    purpose: null,
-    requestedAt: "2025-01-01T00:00:00Z",
-    decidedAt: "2025-01-02T00:00:00Z",
-    expiresAt: "2999-02-01T00:00:00Z",
-    expired: false,
-  };
   const drafts = [
     { draftId: "d-new", title: "새 글", createdAt: "2025-01-02T00:00:00.000Z" },
     { draftId: "d-old", title: "옛 글", createdAt: "2025-01-01T00:00:00.000Z" },
@@ -229,27 +218,26 @@ test("a draftId from 초안 작성 is handed to 결과 once and then cleared", a
     if (body.action === "generate-draft") return { data: { draftId: "d-new", markdown: "# 새 글" } };
     if (body.action === "list-drafts") return { data: { drafts } };
     if (body.action === "get-result") return { data: { markdown: `본문 ${String(body.id)}` } };
-    if (body.action === "grant-list-mine") return { data: { grants: [grant] } };
     return undefined;
   };
 
   render(<App />);
   openTab("초안 작성");
-  await screen.findByRole("option", { name: /^AI 서비스 토큰 사용 권한 · / });
   fireEvent.change(screen.getByLabelText("제목"), { target: { value: "새 글" } });
   fireEvent.click(screen.getByRole("button", { name: "초안 생성" }));
   expect(await screen.findByLabelText("초안 결과")).toBeInTheDocument();
-  expect(callsOf("generate-draft")[0].body.grantId).toBe("g1");
+  expect(callsOf("generate-draft")[0].body).not.toHaveProperty("grantId");
+  expect(callsOf("grant-list-mine")).toHaveLength(0);
 
   // Entering 결과 selects the new draft and opens its body.
-  openTab("결과");
+  openTab("본문 디벨롭하기");
   expect(await screen.findByLabelText("생성된 마크다운")).toHaveTextContent("본문 d-new");
   expect(callsOf("get-result")).toHaveLength(1);
   expect(callsOf("get-result")[0].body).toMatchObject({ kind: "draft", id: "d-new" });
 
   // Leaving and re-entering does not select it again (the hand-off was consumed).
   openTab("마이페이지");
-  openTab("결과");
+  openTab("본문 디벨롭하기");
   expect(await screen.findByText("왼쪽 목록에서 초안을 선택하세요.")).toBeInTheDocument();
   expect(callsOf("list-drafts")).toHaveLength(2);
   expect(callsOf("get-result")).toHaveLength(1);

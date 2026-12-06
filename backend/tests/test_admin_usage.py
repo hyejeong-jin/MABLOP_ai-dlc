@@ -90,3 +90,56 @@ def test_admin_cost_summary_rejects_invalid_month(month):
     with pytest.raises(Exception) as exc:
         admin_usage.admin_cost_summary(month, [])
     assert getattr(exc.value, "code", None) == "validation_error"
+
+
+def test_legacy_bedrock_rows_are_priced_from_table_and_unknown_models_stay_unpriced():
+    doc = {"models": {
+        "us.anthropic.claude-haiku-4-5-v1:0": {"calls": 1, "inputTokens": 1_000_000, "outputTokens": 100_000},
+        "mystery-model": {"calls": 2, "inputTokens": 5, "outputTokens": 5},
+    }}
+    before = repr(doc)
+    result = admin_usage.aggregate_usage(doc)
+    assert result["pricedTotalUsd"] == 1.5
+    assert [row["modelId"] for row in result["unpricedUsage"]] == ["mystery-model"]
+    assert result["unpricedUsage"][0]["estimatedUsd"] is None
+    assert repr(doc) == before
+
+
+def test_summary_aggregates_multiple_users_and_exposes_no_sensitive_fields(monkeypatch):
+    docs = {
+        "u_aaaaaaaaaaaaaaaa": {"usageLedger": {"bedrock:claude-haiku-4-5": {
+            "provider": "bedrock", "modelId": "claude-haiku-4-5", "calls": 1, "inputTokens": 10,
+            "pricingStatus": "registered", "estimatedUsd": 0.5, "draftBody": "SECRET-DRAFT",
+            "apiKey": "AIzaSECRETKEY", "excerpt": "SECRET-EXCERPT"}}},
+        "u_bbbbbbbbbbbbbbbb": {"models": {"claude-sonnet-4-5": {"calls": 1, "inputTokens": 1_000_000, "outputTokens": 0}}},
+    }
+    monkeypatch.setattr(admin_usage.s3store, "user_key", lambda relative, uid: f"{uid}/{relative}")
+    monkeypatch.setattr(admin_usage.s3store, "read_json_optional",
+                        lambda key: (docs[key.split("/")[0]], "e") if key.split("/")[0] in docs else None)
+    records = [{"userId": uid, "loginId": uid[-4:], "role": "member"} for uid in docs]
+    result = admin_usage.admin_cost_summary("2026-10", records)
+    assert result["totals"]["pricedTotalUsd"] == 3.5
+    assert len(result["users"]) == 2
+    text = repr(result)
+    for secret in ("SECRET-DRAFT", "AIzaSECRETKEY", "SECRET-EXCERPT"):
+        assert secret not in text
+
+
+def test_feature_rows_keep_unregistered_prices_unset_and_ignore_old_months():
+    doc = {"usageByFeature": {
+        "chat:deepseek:deepseek-chat": {
+            "provider": "deepseek", "modelId": "deepseek-chat", "feature": "chat", "calls": 2,
+            "inputTokens": 10, "outputTokens": 4, "pricingStatus": "unregistered",
+            "estimatedUsd": 0.0, "pricingNote": "No registered price for deepseek/deepseek-chat"},
+        "draft:bedrock:claude-haiku-4-5": {
+            "provider": "bedrock", "modelId": "claude-haiku-4-5", "feature": "draft", "calls": 1,
+            "pricingStatus": "registered", "estimatedUsd": 0.25},
+    }}
+    rows = admin_usage.feature_rows(doc)
+    assert [(r["feature"], r["provider"]) for r in rows] == [("chat", "deepseek"), ("draft", "bedrock")]
+    assert rows[0]["estimatedUsd"] is None and rows[0]["pricingNote"]
+    assert rows[1]["estimatedUsd"] == 0.25
+    # Months recorded before the feature block existed simply have no feature rows.
+    assert admin_usage.feature_rows({"models": {"claude-sonnet-4-5": {"calls": 1}}}) == []
+    # The feature block never changes the provider/model aggregation.
+    assert admin_usage.aggregate_usage(doc)["rows"] == []

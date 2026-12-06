@@ -52,3 +52,50 @@ def test_fallback_requires_request_and_policy_opt_in(monkeypatch):
     monkeypatch.setenv("MABLOP_ALLOW_GEMINI_BEDROCK_FALLBACK", "true")
     assert gemini_policy.fallback_allowed(True) is True
     assert gemini_policy.fallback_allowed(False) is False
+
+
+def _fake_engine(monkeypatch, available):
+    import provider_adapters
+    monkeypatch.setattr(drafting_engine, "provider_available", lambda name: name in available)
+    return provider_adapters
+
+
+def test_default_provider_is_cost_first_usable_provider(monkeypatch):
+    import provider_policy
+    monkeypatch.delenv("MABLOP_PROVIDER_DEFAULT", raising=False)
+    monkeypatch.delenv("MABLOP_PROVIDER_FALLBACK_ORDER", raising=False)
+    assert provider_policy.select_default_provider(lambda n: True) == "gemini"
+    assert provider_policy.select_default_provider(lambda n: n == "bedrock") == "bedrock"
+
+
+def test_generate_from_prompt_routes_deepseek_through_adapter(monkeypatch):
+    import provider_adapters
+    import s3store
+    import draft_history
+    gemini_key_store.reset_for_tests()
+    store = gemini_key_store.InMemorySecretStore()
+    store.put("deepseek/api-key", "sk-" + "d" * 24)
+    seen = []
+    provider_adapters.set_deepseek_transport(
+        lambda **kw: seen.append(kw) or {"choices": [{"message": {"content": "# ds draft"}}]}, store
+    )
+    monkeypatch.setattr(s3store, "user_key", lambda k: "users/u/" + k)
+    monkeypatch.setattr(s3store, "put_bytes", lambda *a, **k: None)
+    monkeypatch.setattr(draft_history, "record", lambda *a, **k: None)
+    try:
+        result = drafting_engine.generate_from_prompt("p", 0, provider="deepseek")
+    finally:
+        provider_adapters.set_deepseek_transport(None)
+    assert result["markdown"] == "# ds draft"
+    assert result["provider"] == "deepseek"
+    assert "sk-" not in str(result)
+    assert seen[0]["api_key"].startswith("sk-")
+
+
+def test_deepseek_selection_without_key_is_rejected(monkeypatch):
+    import provider_adapters
+    provider_adapters.set_deepseek_transport(None)
+    monkeypatch.setattr(drafting_engine.s3store, "assert_own_image_keys", lambda keys: None)
+    with pytest.raises(MablopError) as exc:
+        drafting_engine.generate_draft({"draftProvider": "deepseek"})
+    assert exc.value.code == "quota_exceeded"

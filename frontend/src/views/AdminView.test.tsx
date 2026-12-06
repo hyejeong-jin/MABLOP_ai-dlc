@@ -17,28 +17,13 @@ interface User {
   approvedAt: string | null;
 }
 
-interface Grant {
-  userId: string;
-  loginId: string;
-  name: string;
-  id: string;
-  status: "requested" | "approved" | "rejected" | "revoked";
-  purpose: string | null;
-  requestedAt: string;
-  decidedAt: string | null;
-  expiresAt: string | null;
-  expired: boolean;
-}
-
 interface State {
   users: User[];
-  grants: Grant[];
 }
 
 type Handler = (body: Body, state: State) => unknown;
 
 const PENDING_CREATED_AT = "2025-01-02T03:04:05.678Z";
-const GRANT_REQUESTED_AT = "2025-03-04T05:06:07.000Z";
 
 function user(over: Partial<User> & Pick<User, "userId" | "name" | "loginId">): User {
   return {
@@ -59,56 +44,11 @@ function defaultUsers(): User[] {
   ];
 }
 
-function grant(over: Partial<Grant> & Pick<Grant, "userId" | "name" | "loginId" | "id">): Grant {
-  return {
-    status: "requested",
-    purpose: null,
-    requestedAt: GRANT_REQUESTED_AT,
-    decidedAt: null,
-    expiresAt: null,
-    expired: false,
-    ...over,
-  };
-}
-
-function defaultGrants(): Grant[] {
-  return [
-    grant({
-      userId: "u_req",
-      name: "신청자",
-      loginId: "req01",
-      id: "g_req",
-      status: "requested",
-      purpose: "블로그 초안",
-    }),
-    grant({
-      userId: "u_ok",
-      name: "승인자",
-      loginId: "ok01",
-      id: "g_ok",
-      status: "approved",
-      expiresAt: "2025-01-31T16:00:00.000Z", // 2025-02-01 in KST
-    }),
-    grant({
-      userId: "u_exp",
-      name: "만료자",
-      loginId: "exp01",
-      id: "g_exp",
-      status: "approved",
-      expiresAt: "2024-12-31T00:00:00.000Z",
-      expired: true,
-    }),
-    grant({ userId: "u_rej", name: "거절자", loginId: "rej01", id: "g_rej", status: "rejected" }),
-    grant({ userId: "u_rev", name: "폐기자", loginId: "rev01", id: "g_rev", status: "revoked" }),
-  ];
-}
-
 // Routes postJson by action over a small mutable server state and records every body.
 // Unlisted actions resolve with {}. Handlers may throw to simulate a failed request.
-function wireApi(opts: { users?: User[]; grants?: Grant[]; handlers?: Record<string, Handler> } = {}) {
+function wireApi(opts: { users?: User[]; handlers?: Record<string, Handler> } = {}) {
   const state: State = {
     users: opts.users ?? defaultUsers(),
-    grants: opts.grants ?? defaultGrants(),
   };
   const calls: Body[] = [];
   vi.spyOn(api, "postJson").mockImplementation((async (body: Body) => {
@@ -118,8 +58,6 @@ function wireApi(opts: { users?: User[]; grants?: Grant[]; handlers?: Record<str
     switch (body.action) {
       case "admin-list-users":
         return { users: state.users.map((u) => ({ ...u })) };
-      case "admin-grant-list":
-        return { grants: state.grants.map((g) => ({ ...g })) };
       default:
         return {};
     }
@@ -136,19 +74,10 @@ function setUserStatus(state: State, userId: unknown, status: User["status"]) {
   if (target) target.status = status;
 }
 
-function setGrantStatus(state: State, body: Body, status: Grant["status"], extra: Partial<Grant> = {}) {
-  const target = state.grants.find((g) => g.userId === body.userId && g.id === body.grantId);
-  if (target) Object.assign(target, { status, ...extra });
-}
-
 const region = (name: string) => screen.getByRole("region", { name });
 
 function userRow(section: string, name: string): HTMLElement {
   return within(region(section)).getByText(name).closest(".user-row") as HTMLElement;
-}
-
-function grantRow(name: string): HTMLElement {
-  return within(region("권한 관리")).getByText(name).closest(".grant-row") as HTMLElement;
 }
 
 function button(scope: HTMLElement, name: string): HTMLElement {
@@ -158,7 +87,6 @@ function button(scope: HTMLElement, name: string): HTMLElement {
 async function renderLoaded() {
   render(<AdminView />);
   await within(region("전체 사용자")).findByText("활동자");
-  await within(region("권한 관리")).findByText("신청자");
 }
 
 function stubClipboard(writeText: (text: string) => Promise<void>) {
@@ -178,47 +106,14 @@ afterEach(() => {
 // Loading
 // ---------------------------------------------------------------------------
 
-test("requests admin-list-users and admin-grant-list once each on mount", async () => {
+test("requests admin-list-users once on mount and never requests the grant list", async () => {
   const { calls } = wireApi();
   await renderLoaded();
 
   expect(actions(calls, "admin-list-users")).toEqual([{ action: "admin-list-users" }]);
-  expect(actions(calls, "admin-grant-list")).toEqual([{ action: "admin-grant-list" }]);
+  expect(actions(calls, "admin-grant-list")).toEqual([]);
+  expect(screen.queryByRole("region", { name: "권한 관리" })).toBeNull();
   expect(screen.getByRole("heading", { name: "관리" })).toBeInTheDocument();
-});
-
-test("a failing user list does not hide the grant list", async () => {
-  wireApi({
-    handlers: {
-      "admin-list-users": () => {
-        throw new ApiRequestError(500, "internal", "사용자 목록 오류");
-      },
-    },
-  });
-  render(<AdminView />);
-
-  expect(await within(region("가입 신청")).findByRole("alert")).toHaveTextContent("사용자 목록 오류");
-  const grants = region("권한 관리");
-  expect(await within(grants).findByText("신청자")).toBeInTheDocument();
-  expect(within(grants).getByText("승인자")).toBeInTheDocument();
-  expect(within(grants).queryByRole("alert")).toBeNull();
-});
-
-test("a failing grant list does not hide the user lists", async () => {
-  wireApi({
-    handlers: {
-      "admin-grant-list": () => {
-        throw new ApiRequestError(500, "internal", "권한 목록 오류");
-      },
-    },
-  });
-  render(<AdminView />);
-
-  expect(await within(region("권한 관리")).findByRole("alert")).toHaveTextContent("권한 목록 오류");
-  expect(await within(region("전체 사용자")).findByText("활동자")).toBeInTheDocument();
-  expect(within(region("가입 신청")).getByText("대기자")).toBeInTheDocument();
-  expect(within(region("가입 신청")).queryByRole("alert")).toBeNull();
-  expect(within(region("전체 사용자")).queryByRole("alert")).toBeNull();
 });
 
 test("a load failure without a backend message shows the Korean fallback, not the raw error", async () => {
@@ -654,244 +549,6 @@ test.each(["succeeded", "not_applicable"])("approving with legacyBinding %s show
 });
 
 // ---------------------------------------------------------------------------
-// 권한 관리
-// ---------------------------------------------------------------------------
-
-test("lists requested grants with name, login id, purpose, request time, expiry selector, 승인 and 거절", async () => {
-  wireApi();
-  await renderLoaded();
-
-  const row = grantRow("신청자");
-  expect(row).toHaveTextContent("아이디 req01");
-  expect(row).toHaveTextContent("사용 목적 블로그 초안");
-  expect(row).toHaveTextContent(`신청 ${formatKst(GRANT_REQUESTED_AT)}`);
-  expect(button(row, "승인")).toBeEnabled();
-  expect(button(row, "거절")).toBeEnabled();
-
-  const select = within(row).getByLabelText("만료 기간") as HTMLSelectElement;
-  expect(Array.from(select.options).map((o) => o.textContent)).toEqual(["7일", "30일", "90일"]);
-  expect(select.value).toBe("30");
-  // Only requested grants are in this list.
-  expect(within(row).queryByText("승인자")).toBeNull();
-});
-
-test("승인 sends expiresInDays 30 by default and reloads the grant list", async () => {
-  const { calls } = wireApi({
-    handlers: {
-      "admin-grant-approve": (body, state) => {
-        setGrantStatus(state, body, "approved", { expiresAt: "2025-04-03T05:06:07.000Z" });
-        return {};
-      },
-    },
-  });
-  await renderLoaded();
-
-  fireEvent.click(button(grantRow("신청자"), "승인"));
-
-  await waitFor(() => expect(within(region("권한 관리")).getByText("대기 중인 사용 권한 신청이 없습니다.")).toBeInTheDocument());
-  expect(actions(calls, "admin-grant-approve")).toEqual([
-    { action: "admin-grant-approve", userId: "u_req", grantId: "g_req", expiresInDays: 30 },
-  ]);
-  expect(actions(calls, "admin-grant-list")).toHaveLength(2);
-  // The approved grant moved to the issued list with an approval badge.
-  expect(within(grantRow("신청자")).getByText("승인")).toHaveClass("badge-active");
-});
-
-test.each([7, 90])("승인 sends expiresInDays %i after choosing it in the selector", async (days) => {
-  const { calls } = wireApi({
-    handlers: {
-      "admin-grant-approve": (body, state) => {
-        setGrantStatus(state, body, "approved");
-        return {};
-      },
-    },
-  });
-  await renderLoaded();
-
-  const row = grantRow("신청자");
-  fireEvent.change(within(row).getByLabelText("만료 기간"), { target: { value: String(days) } });
-  expect((within(row).getByLabelText("만료 기간") as HTMLSelectElement).value).toBe(String(days));
-  fireEvent.click(button(row, "승인"));
-
-  await waitFor(() => expect(actions(calls, "admin-grant-approve")).toHaveLength(1));
-  expect(actions(calls, "admin-grant-approve")[0]).toEqual({
-    action: "admin-grant-approve",
-    userId: "u_req",
-    grantId: "g_req",
-    expiresInDays: days,
-  });
-});
-
-test("the 거절 for a grant asks for inline 확인/취소 and sends no expiresInDays", async () => {
-  const { calls } = wireApi({
-    handlers: {
-      "admin-grant-reject": (body, state) => {
-        setGrantStatus(state, body, "rejected");
-        return {};
-      },
-    },
-  });
-  await renderLoaded();
-
-  const row = grantRow("신청자");
-  fireEvent.click(button(row, "거절"));
-  expect(within(row).getByText("이 사용 권한 신청을 거절할까요?")).toBeInTheDocument();
-  expect(within(row).queryByRole("button", { name: "승인" })).toBeNull();
-  expect(actions(calls, "admin-grant-reject")).toHaveLength(0);
-
-  fireEvent.click(button(row, "취소"));
-  expect(within(row).queryByText("이 사용 권한 신청을 거절할까요?")).toBeNull();
-  expect(button(row, "승인")).toBeInTheDocument();
-  expect(actions(calls, "admin-grant-reject")).toHaveLength(0);
-
-  fireEvent.click(button(row, "거절"));
-  fireEvent.click(button(row, "확인"));
-
-  await waitFor(() => expect(within(region("권한 관리")).getByText("대기 중인 사용 권한 신청이 없습니다.")).toBeInTheDocument());
-  expect(actions(calls, "admin-grant-reject")).toEqual([
-    { action: "admin-grant-reject", userId: "u_req", grantId: "g_req" },
-  ]);
-  expect(actions(calls, "admin-grant-list")).toHaveLength(2);
-  expect(within(grantRow("신청자")).getByText("거절")).toBeInTheDocument();
-});
-
-test("shows the empty message when no grant is requested", async () => {
-  wireApi({ grants: defaultGrants().filter((g) => g.status !== "requested") });
-  render(<AdminView />);
-
-  expect(
-    await within(region("권한 관리")).findByText("대기 중인 사용 권한 신청이 없습니다."),
-  ).toBeInTheDocument();
-  expect(within(region("권한 관리")).getByText("승인자")).toBeInTheDocument();
-});
-
-test("issued grants show the status badge and KST expiry date", async () => {
-  wireApi();
-  await renderLoaded();
-
-  const ok = grantRow("승인자");
-  expect(ok).toHaveTextContent("아이디 ok01");
-  expect(within(ok).getByText("승인")).toHaveClass("badge-active");
-  // 2025-01-31T16:00Z is already 2025-02-01 in KST.
-  expect(ok).toHaveTextContent("만료일 2025-02-01");
-
-  const expired = grantRow("만료자");
-  expect(within(expired).getByText("만료")).toHaveClass("badge-disabled");
-  expect(expired).toHaveTextContent("만료일 2024-12-31");
-
-  expect(within(grantRow("거절자")).getByText("거절")).toBeInTheDocument();
-  expect(within(grantRow("폐기자")).getByText("폐기")).toBeInTheDocument();
-  expect(grantRow("거절자")).toHaveTextContent("만료일 -");
-});
-
-test("폐기 appears only for approved grants that have not expired", async () => {
-  wireApi();
-  await renderLoaded();
-
-  expect(button(grantRow("승인자"), "폐기")).toBeInTheDocument();
-  expect(within(grantRow("만료자")).queryByRole("button")).toBeNull();
-  expect(within(grantRow("거절자")).queryByRole("button")).toBeNull();
-  expect(within(grantRow("폐기자")).queryByRole("button")).toBeNull();
-  expect(within(region("권한 관리")).getAllByRole("button", { name: "폐기" })).toHaveLength(1);
-});
-
-test("폐기 asks for inline 확인/취소, then sends admin-grant-revoke and reloads", async () => {
-  const { calls } = wireApi({
-    handlers: {
-      "admin-grant-revoke": (body, state) => {
-        setGrantStatus(state, body, "revoked");
-        return {};
-      },
-    },
-  });
-  await renderLoaded();
-
-  const row = grantRow("승인자");
-  fireEvent.click(button(row, "폐기"));
-  expect(within(row).getByText("이 사용 권한을 폐기할까요?")).toBeInTheDocument();
-  expect(actions(calls, "admin-grant-revoke")).toHaveLength(0);
-
-  fireEvent.click(button(row, "취소"));
-  expect(within(row).queryByText("이 사용 권한을 폐기할까요?")).toBeNull();
-  expect(button(row, "폐기")).toBeInTheDocument();
-  expect(actions(calls, "admin-grant-revoke")).toHaveLength(0);
-
-  fireEvent.click(button(row, "폐기"));
-  fireEvent.click(button(row, "확인"));
-
-  await waitFor(() => expect(within(grantRow("승인자")).queryByRole("button", { name: "폐기" })).toBeNull());
-  expect(actions(calls, "admin-grant-revoke")).toEqual([
-    { action: "admin-grant-revoke", userId: "u_ok", grantId: "g_ok" },
-  ]);
-  expect(actions(calls, "admin-grant-list")).toHaveLength(2);
-  // Two rows now carry the 폐기 badge (the previously revoked one and this one).
-  expect(within(grantRow("승인자")).getByText("폐기")).toHaveClass("badge");
-});
-
-test("shows the issued-grants empty message when nothing has been issued", async () => {
-  wireApi({ grants: defaultGrants().filter((g) => g.status === "requested") });
-  render(<AdminView />);
-
-  expect(await within(region("권한 관리")).findByText("발급된 사용 권한이 없습니다.")).toBeInTheDocument();
-});
-
-test("a failed grant action shows the backend message next to that grant only", async () => {
-  wireApi({
-    handlers: {
-      "admin-grant-approve": () => {
-        throw new ApiRequestError(409, "conflict", "이미 처리된 신청입니다.");
-      },
-      "admin-grant-revoke": () => {
-        throw new ApiRequestError(409, "conflict", "이미 만료된 사용 권한입니다.");
-      },
-    },
-  });
-  await renderLoaded();
-
-  const requested = grantRow("신청자");
-  fireEvent.click(button(requested, "승인"));
-  expect(await within(requested).findByRole("alert")).toHaveTextContent("이미 처리된 신청입니다.");
-  expect(button(requested, "승인")).toBeEnabled();
-  expect(within(grantRow("승인자")).queryByRole("alert")).toBeNull();
-
-  const issued = grantRow("승인자");
-  fireEvent.click(button(issued, "폐기"));
-  fireEvent.click(button(issued, "확인"));
-  expect(await within(issued).findByRole("alert")).toHaveTextContent("이미 만료된 사용 권한입니다.");
-  expect(within(requested).getByRole("alert")).toHaveTextContent("이미 처리된 신청입니다.");
-  expect(within(region("전체 사용자")).queryByRole("alert")).toBeNull();
-});
-
-test("a second click on a grant 승인 while the request is running sends nothing", async () => {
-  let release: () => void = () => {};
-  const { calls } = wireApi({
-    handlers: {
-      "admin-grant-approve": (body, state) =>
-        new Promise((resolve) => {
-          release = () => {
-            setGrantStatus(state, body, "approved");
-            resolve({});
-          };
-        }),
-    },
-  });
-  await renderLoaded();
-
-  const row = grantRow("신청자");
-  const approve = button(row, "승인");
-  fireEvent.click(approve);
-  await waitFor(() => expect(approve).toBeDisabled());
-  expect(button(row, "거절")).toBeDisabled();
-  expect(within(row).getByLabelText("만료 기간")).toBeDisabled();
-  fireEvent.click(approve);
-
-  expect(actions(calls, "admin-grant-approve")).toHaveLength(1);
-  release();
-  await waitFor(() => expect(actions(calls, "admin-grant-list")).toHaveLength(2));
-  expect(actions(calls, "admin-grant-approve")).toHaveLength(1);
-});
-
-// ---------------------------------------------------------------------------
 // 전체 비용
 // ---------------------------------------------------------------------------
 
@@ -943,4 +600,31 @@ test("cost mode shows an API error and does not expose request contents", async 
   render(<AdminView mode="cost" />);
   expect(await screen.findByRole("alert")).toHaveTextContent("관리자 권한이 필요합니다.");
   expect(screen.queryByText(/prompt|draft|key/i)).toBeNull();
+});
+
+test("cost mode shows the empty-month message", async () => {
+  wireApi();
+  const zero = { calls: 0, inputTokens: 0, outputTokens: 0, cacheHits: 0, failedCalls: 0, pricedTotalUsd: 0, currency: "USD" };
+  vi.spyOn(api, "getAdminCostSummary").mockResolvedValue({
+    month: "2025-01", users: [], totals: zero, unpricedTotals: { ...zero, rows: [] }, currency: "USD", empty: true,
+  });
+  render(<AdminView mode="cost" />);
+  expect(await screen.findByText("선택한 월의 사용량이 없습니다.")).toBeInTheDocument();
+});
+
+test("cost mode shows cache-hit counts and priced totals", async () => {
+  wireApi();
+  const row = { provider: "gemini", modelId: "g-1", calls: 4, inputTokens: 1, outputTokens: 2, cacheHits: 3, failedCalls: 0, pricingStatus: "registered", estimatedUsd: 1.5, currency: "USD", pricingNote: null };
+  const totals = { calls: 4, inputTokens: 1, outputTokens: 2, cacheHits: 3, failedCalls: 0, pricedTotalUsd: 1.5, currency: "USD" };
+  vi.spyOn(api, "getAdminCostSummary").mockResolvedValue({
+    month: "2025-01",
+    users: [{ userId: "u1", loginId: "cached01", role: "member", rows: [row], totals, unpricedUsage: [], empty: false }],
+    totals,
+    unpricedTotals: { ...totals, calls: 0, cacheHits: 0, pricedTotalUsd: 0, rows: [] },
+    currency: "USD",
+    empty: false,
+  });
+  render(<AdminView mode="cost" />);
+  await screen.findByText("cached01");
+  expect(screen.getByText(/캐시 3회/)).toBeInTheDocument();
 });

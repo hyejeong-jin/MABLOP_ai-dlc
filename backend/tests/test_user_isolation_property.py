@@ -506,3 +506,174 @@ def test_other_users_draft_is_not_found_for_get_result_list_and_delete(
     status, body, _raw, _ = w.call(w.a, {"action": "delete-draft", "draftId": w.b_draft_id})
     assert status == 404
     assert s3store.key_exists(f"users/{w.b.user_id}/generated-posts/{w.b_draft_id}.md")
+
+
+# --- ai-draft-development-chatbot Property 10 -------------------------------------------
+# Approved members A and B (no Grants). A runs arbitrary actions with arbitrary body userId / role / grantId /
+# ownerId / tier values. B's objects stay byte-identical, no B marker reaches A's responses or prompts, and
+# A's own data scope never changes. Real handler, moto S3, fake providers.
+
+import importlib  # noqa: E402
+
+import chat_service  # noqa: E402
+
+P10_SUMMARY = {"sections": [], "titleIdeas": [], "keywords": []}
+_p10_prompts = []
+
+
+def _p10_text_generate(prompt, model_id, max_tokens=None, **_kw):
+    tag = _tag()
+    _p10_prompts.append((tag, prompt))
+    if model_id == STYLE_MODEL:
+        return json.dumps({"tone": f"{tag}-profile"})
+    if "source src_" in prompt or "sourceIds" in prompt:
+        return json.dumps({**P10_SUMMARY, "overview": f"{tag}-overview"})
+    return f"# {tag} 제목\n\n{tag} 본문"
+
+
+@pytest.fixture
+def p10_env(s3_bucket, signing_secret, monkeypatch, create_user, make_session_token):
+    importlib.reload(s3store)
+    importlib.reload(access_controller)
+    importlib.reload(handler)
+    access_controller._window = None
+    _p10_prompts.clear()
+    monkeypatch.setattr(bedrock, "embed", _fake_embed)
+    monkeypatch.setattr(bedrock, "text_generate", _p10_text_generate)
+    monkeypatch.setenv("MABLOP_STYLE_MODEL", STYLE_MODEL)
+    monkeypatch.setenv("MABLOP_MAX_RATE", "1000000")
+    monkeypatch.setattr(handler, "_research_fetch", lambda url: f"{'BETA' if 'beta' in url else 'ALPHA'} 본문 {url} " * 5)
+    monkeypatch.setattr(handler.research, "default_search_provider", lambda: None)
+    chat_service.set_provider(lambda r: {"assistantMessage": "ok", "markdown": r["markdown"] + "!", "provider": "fake", "model": "m"})
+    a = create_user("alpha10")["userId"]
+    b = create_user("bravo10")["userId"]
+    _world["a"] = a
+    env = SimpleNamespace(a=a, b=b, ta=make_session_token(a), tb=make_session_token(b))
+    yield env
+    chat_service.set_provider(None)
+    _world["a"] = None
+    access_controller._window = None
+
+
+def _p10_send(token, body):
+    resp = handler.handler({"headers": {"X-Mablop-Token": token}, "body": json.dumps(body, ensure_ascii=False)})
+    return resp["statusCode"], json.loads(resp["body"]), resp["body"]
+
+
+_p10_spoof = st.fixed_dictionaries(
+    {},
+    optional={
+        "userId": st.sampled_from(["@B", "@A", "u_ffffffffffffffff", "", "../x", 7, None]),
+        "ownerId": st.sampled_from(["@B", "@A", "junk", None]),
+        "role": st.sampled_from(["admin", "member", "root", "", None]),
+        "grantId": st.sampled_from(["g_ffffffffffffffff", "g_" + "0" * 16, "bogus", "", None]),
+        "tier": st.sampled_from(["lite", "quality", "x"]),
+    },
+)
+_p10_ops = st.tuples(
+    st.sampled_from([
+        "get_run", "list_runs", "get_draft", "list_drafts", "delete_draft", "get_session", "send_turn",
+        "list_sessions", "delete_session", "create_session_on_b_draft", "usage", "status",
+        "gen_with_b_run", "a_research", "a_gen",
+    ]),
+    _p10_spoof,
+)
+
+
+def test_property_10_user_scope_and_approval_access_survive_tampering(p10_env):
+    """Validates: Requirements 2.2, 2.3, 9.3, 10.1~10.7, 11.2~11.8
+
+    Feature: ai-draft-development-chatbot, Property 10: 사용자 scope와 승인 기반 접근은 변조에 강하다
+    """
+    e = p10_env
+    # B's workspace: research run, style, draft, chat session/turn, usage. No Grant anywhere.
+    st_, run_b, _ = _p10_send(e.tb, {"action": "run-research", "keyword": "BETA 키워드", "links": [{"url": "https://beta.example/a"}]})
+    assert st_ == 200
+    assert _p10_send(e.tb, {"action": "learn-style", "pastedTexts": [{"postId": "p1", "text": "BETA 글 " * 120}]})[0] == 200
+    st_, draft_b, _ = _p10_send(e.tb, {"action": "generate-draft", "title": "BETA 제목", "imageKeys": [], "researchRunIds": [run_b["runId"]]})
+    assert st_ == 200
+    st_, sess_b, _ = _p10_send(e.tb, {"action": "create-draft-session", "draftId": draft_b["draftId"]})
+    assert st_ == 200
+    sid_b = sess_b["session"]["sessionId"]
+    assert _p10_send(e.tb, {"action": "send-chat-turn", "sessionId": sid_b, "message": "BETA 메시지", "clientTurnId": "b1"})[0] == 200
+    assert not s3store.key_exists(f"users/{e.b}/metadata/grants.json")
+    b_prefix = f"users/{e.b}/"
+    b_ids = {"@B": e.b, "@A": e.a}
+
+    # A starts with an empty scope even though B has usage, drafts and sessions.
+    status, usage_a, _ = _p10_send(e.ta, {"action": "get-usage"})
+    assert status == 200 and usage_a["models"] == [] and usage_a["liteDrafts"]["used"] == 0
+    assert _p10_send(e.ta, {"action": "list-drafts"})[1]["drafts"] == []
+
+    @settings(max_examples=100, deadline=None, suppress_health_check=list(HealthCheck))
+    @given(ops=st.lists(_p10_ops, min_size=1, max_size=5))
+    def run(ops):
+        before = _snapshot_prefix(b_prefix)
+        prompts_before = len(_p10_prompts)
+        for name, spoof in ops:
+            spoof = {k: b_ids.get(v, v) if isinstance(v, str) else v for k, v in spoof.items()}
+            token = e.ta
+
+            def send(body):
+                return _p10_send(token, {**spoof, **body})  # action fields win; spoof only adds identity-ish keys
+
+            if name == "get_run":
+                status, _b, raw = send({"action": "get-research-run", "runId": run_b["runId"]})
+                assert status == 404
+            elif name == "list_runs":
+                status, body, raw = send({"action": "list-research-runs"})
+                assert status == 200 and run_b["runId"] not in raw
+            elif name == "get_draft":
+                status, _b, raw = send({"action": "get-result", "kind": "draft", "id": draft_b["draftId"]})
+                assert status == 404 and "BETA" not in raw
+            elif name == "list_drafts":
+                status, body, raw = send({"action": "list-drafts"})
+                assert status == 200 and draft_b["draftId"] not in raw
+            elif name == "delete_draft":
+                status, _b, raw = send({"action": "delete-draft", "draftId": draft_b["draftId"]})
+                assert status == 404
+            elif name == "get_session":
+                status, _b, raw = send({"action": "get-draft-session", "sessionId": sid_b})
+                assert status == 404 and "BETA" not in raw
+            elif name == "send_turn":
+                status, _b, raw = send({"action": "send-chat-turn", "sessionId": sid_b, "message": "ALPHA 침입", "clientTurnId": "a-x"})
+                assert status == 404
+            elif name == "list_sessions":
+                status, body, raw = send({"action": "list-draft-sessions"})
+                assert status == 200 and sid_b not in raw
+            elif name == "delete_session":
+                status, _b, raw = send({"action": "delete-draft-session", "sessionId": sid_b})
+                assert status == 404
+            elif name == "create_session_on_b_draft":
+                status, _b, raw = send({"action": "create-draft-session", "draftId": draft_b["draftId"]})
+                assert status == 404
+            elif name == "usage":
+                status, body, raw = send({"action": "get-usage"})
+                assert status == 200 and "BETA" not in raw
+            elif name == "status":
+                status, body, raw = send({"action": "get-learning-status"})
+                assert status == 200 and "BETA" not in raw and body["processedPosts"] == 0
+            elif name == "gen_with_b_run":
+                status, body, raw = send({"action": "generate-draft", "title": "ALPHA 제목", "imageKeys": [], "researchRunIds": [run_b["runId"]]})
+                assert status == 200, raw
+                assert body["draftKey"].startswith(f"users/{e.a}/")
+                assert not body.get("researchRunIds")
+                assert run_b["runId"] in json.dumps(body.get("excludedResearchRuns") or [])
+                assert "BETA" not in raw
+            elif name == "a_research":
+                status, body, raw = send({"action": "run-research", "keyword": "ALPHA 키워드", "links": [{"url": "https://alpha.example/a"}]})
+                assert status == 200 and "BETA" not in raw
+                assert _p10_send(e.ta, {"action": "get-research-run", "runId": body["runId"]})[0] == 200
+            else:  # a_gen
+                status, body, raw = send({"action": "generate-draft", "title": "ALPHA 제목", "imageKeys": []})
+                assert status == 200 and body["draftKey"].startswith(f"users/{e.a}/") and "BETA" not in raw
+        # B's objects are byte-identical and no BETA data reached any prompt A caused.
+        assert _snapshot_prefix(b_prefix) == before
+        assert all(tag != "ALPHA" or "BETA" not in p for tag, p in _p10_prompts[prompts_before:])
+        # A's data scope: nothing owned by A under B's prefix, nothing of B visible in A's list.
+        assert draft_b["draftId"] not in json.dumps(_p10_send(e.ta, {"action": "list-drafts"})[1])
+
+    run()
+    # B can still read everything it owns.
+    assert _p10_send(e.tb, {"action": "get-research-run", "runId": run_b["runId"]})[0] == 200
+    assert _p10_send(e.tb, {"action": "get-draft-session", "sessionId": sid_b})[0] == 200

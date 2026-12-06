@@ -84,6 +84,16 @@ def user_key(relative: str, user_id: str | None = None) -> str:
     return f"users/{user_id}/{relative}"
 
 
+CHAT_PREFIX = "chat/"
+
+
+def chat_key(relative: str, user_id: str | None = None) -> str:
+    """Return 'users/{id}/chat/{relative}': the Draft_Session area of the acting user (never shared)."""
+    if not _path_ok(relative):
+        raise MablopError("bad_request", auth_messages.BAD_PATH)
+    return user_key(CHAT_PREFIX + relative, user_id)
+
+
 def auth_key(relative: str) -> str:
     """Return 'users/_auth/{relative}' with the same path rules as user_key."""
     if not _path_ok(relative):

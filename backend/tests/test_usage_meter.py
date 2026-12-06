@@ -89,8 +89,12 @@ def test_lite_haiku_model_is_priced(s3_bucket, monkeypatch):
     assert rows["anthropic.claude-haiku-4-5-20251001-v1:0"]["priced"] is True
 
 
-def test_get_usage_through_handler_needs_login_but_no_grant(s3_bucket, signing_secret, create_user, make_session_token):
+def test_get_usage_through_handler_needs_login_but_no_grant(s3_bucket, signing_secret, create_user, make_session_token, monkeypatch):
+    import access_controller
     import handler
+
+    # The warm-container rate window is module state; earlier tests in a full run can fill it.
+    monkeypatch.setattr(access_controller, "_window", None)
 
     member = create_user("member1")
     ok = handler.handler({"headers": {"X-Mablop-Token": make_session_token(member["userId"])}, "body": json.dumps({"action": "get-usage"})})
@@ -110,3 +114,45 @@ def test_provider_ledger_separates_cache_failures_and_unregistered_price(s3_buck
     assert row["pricingStatus"] == "unregistered" and row["estimatedUsd"] is None
     out = usage_meter.get_usage({}, None, now=NOW)
     assert out["pricedTotalUsd"] >= 0 and any(r["modelId"] == "gemini-free" for r in out["unpricedUsage"])
+
+
+def test_feature_ledger_and_daily_counter_are_additive(s3_bucket, monkeypatch):
+    monkeypatch.setattr(usage_meter.time, "time", lambda: NOW)
+    usage_meter.record_provider_call("deepseek", "deepseek-chat", input_tokens=10, output_tokens=5, feature="chat")
+    usage_meter.record_provider_call("deepseek", "deepseek-chat", input_tokens=20, output_tokens=5)
+    _call(monkeypatch, CLAUDE, {"content": [], "usage": {"input_tokens": 1000, "output_tokens": 200}})
+    doc = s3store.read_json_optional(f"users/{ACTING_USER_ID}/metadata/usage-2026-10.json")[0]
+
+    # The provider/model ledger keeps one row per provider/model (unchanged contract).
+    assert doc["usageLedger"]["deepseek:deepseek-chat"]["calls"] == 2
+    by_feature = doc["usageByFeature"]
+    assert by_feature["chat:deepseek:deepseek-chat"]["calls"] == 1
+    assert by_feature["draft:deepseek:deepseek-chat"]["inputTokens"] == 20
+    assert by_feature["draft:deepseek:deepseek-chat"]["pricingStatus"] == "unregistered"
+    assert by_feature["draft:deepseek:deepseek-chat"]["estimatedUsd"] is None
+    assert by_feature["draft:deepseek:deepseek-chat"]["pricingNote"]
+    assert by_feature[f"generation:bedrock:{CLAUDE}"]["estimatedUsd"] == pytest.approx(0.006)
+    day = usage_meter.datetime.datetime.fromtimestamp(NOW, usage_meter.KST).strftime("%Y-%m-%d")
+    assert doc["providerDaily"][day]["deepseek"] == {"calls": 2, "tokens": 40}
+
+    out = usage_meter.get_usage({}, None, now=NOW)
+    assert {(r["feature"], r["provider"]) for r in out["featureUsage"]} == {
+        ("chat", "deepseek"), ("draft", "deepseek"), ("generation", "bedrock")}
+    # Unregistered DeepSeek usage is reported separately and never adds $0 to the priced total.
+    assert out["pricedTotalUsd"] == pytest.approx(0.006)
+    assert any(r["provider"] == "deepseek" and r["estimatedUsd"] is None for r in out["unpricedUsage"])
+
+
+def test_feature_scope_attributes_provider_and_bedrock_calls_to_chat(s3_bucket, monkeypatch):
+    import admin_usage
+
+    monkeypatch.setattr(usage_meter.time, "time", lambda: NOW)
+    with usage_meter.feature_scope("chat"):
+        usage_meter.record_provider_call("gemini", "gemini-x", input_tokens=10, output_tokens=5)
+        _call(monkeypatch, CLAUDE, {"content": [], "usage": {"input_tokens": 100, "output_tokens": 20}})
+    usage_meter.record_provider_call("gemini", "gemini-x", input_tokens=1, output_tokens=1)
+    doc = s3store.read_json_optional(usage_meter._key("2026-10"))[0]
+    rows = {(r["feature"], r["provider"]): r for r in admin_usage.feature_rows(doc)}
+    assert rows[("chat", "gemini")]["calls"] == 1 and rows[("chat", "bedrock")]["calls"] == 1
+    assert rows[("draft", "gemini")]["calls"] == 1  # outside the scope the default feature stays draft
+    assert usage_meter.cost_status(CLAUDE) == "estimated" and usage_meter.cost_status("gemini-x") == "unregistered"
