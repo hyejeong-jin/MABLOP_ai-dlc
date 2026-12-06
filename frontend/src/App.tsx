@@ -1,4 +1,4 @@
-﻿import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Bell, BookOpen, CircleHelp, FileText, LogOut, Mic, Moon, PenLine, Search, ShieldCheck, Sun, User } from "lucide-react";
 import { AuthProvider, useAuth } from "./auth/AuthContext";
 import { LoginView } from "./views/LoginView";
@@ -176,7 +176,7 @@ function Shell() {
         )}
         {visible === "draft" && <DraftingView onDraftCreated={setLatestDraftId} researchRunIds={researchRunIds} onResearchRunIdsChange={setResearchRunIds} />}
         {visible === "result" && (
-          <ResultView focusDraftId={latestDraftId} onFocusHandled={() => setLatestDraftId(null)} />
+          <ResultView focusDraftId={latestDraftId} onFocusHandled={() => setLatestDraftId(null)} onNewDraft={() => setView("draft")} />
         )}
         {visible === "voice" && <VoiceBoxView />}
         {visible === "profile" && <ProfileView />}

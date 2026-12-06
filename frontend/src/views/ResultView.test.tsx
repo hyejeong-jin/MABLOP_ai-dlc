@@ -99,7 +99,7 @@ test("selecting an entry fetches the body and shows copy and download", async ()
   expect(output).toHaveTextContent("# 제주 여행 후기");
   expect(output).toHaveTextContent("![img-1]");
   expect(output.tagName).toBe("PRE");
-  expect(output).toHaveClass("draft-output");
+  expect(output).toHaveClass("chat-doc-body");
   expect(callsOf(wire, "get-result")).toEqual([{ action: "get-result", kind: "draft", id: NEW.draftId }]);
   expect(screen.getByRole("listitem", { current: true })).toHaveTextContent(NEW.title);
 

@@ -48,12 +48,12 @@ def _sha(text: str) -> str:
 
 def _chat_prompt(request: dict) -> str:
     history = "\n".join(
-        f"사용자: {t.get('userMessage', '')}\n챗봇: {t.get('assistantMessage', '')}" for t in request["history"]
+        f"사용자: {t.get('userMessage', '')}\n마블로브: {t.get('assistantMessage', '')}" for t in request["history"]
     )
     return (
-        f"{request.get('role') or '당신은 블로그 초안 편집자입니다.'}\n\n"
+        f"{request.get('role') or '당신은 블로그 초안 편집자 마블로브입니다.'}\n\n"
         f"[현재 본문]\n{request['markdown']}\n\n[대화 이력]\n{history}\n\n[사용자 요청]\n{request['message']}\n\n"
-        f"먼저 짧은 답변을 쓰고, 다음 줄에 {_MARKER} 한 줄을 쓴 뒤 수정된 본문 전체를 Markdown으로 쓰세요."
+        f"먼저 사용자에게 건네는 짧은 대화체 답변(2~4문장)을 쓰고, 다음 줄에 {_MARKER} 한 줄을 쓴 뒤 수정된 본문 전체를 Markdown으로 쓰세요."
     )
 
 
@@ -104,7 +104,7 @@ def default_provider(request: dict) -> dict:
 def parse_provider_text(raw) -> dict:
     """Split 'answer --- MARKDOWN --- body'; anything else is an unusable result."""
     if not isinstance(raw, str) or _MARKER not in raw:
-        raise MablopError("provider_schema_invalid", "챗봇 응답 형식이 올바르지 않습니다.")
+        raise MablopError("provider_schema_invalid", "마블로브 응답 형식이 올바르지 않습니다.")
     message, _, body = raw.partition(_MARKER)
     return {"assistantMessage": message.strip(), "markdown": body.strip("\n")}
 
@@ -116,16 +116,16 @@ def _call_provider(request: dict, provider) -> dict:
     except MablopError as err:
         if err.code in ("provider_error", "provider_schema_invalid", "quota_exceeded", "provider_unavailable"):
             raise
-        raise MablopError("provider_error", "챗봇 응답을 생성하지 못했습니다. 저장된 본문은 그대로입니다.") from None
+        raise MablopError("provider_error", "마블로브 응답을 생성하지 못했습니다. 저장된 본문은 그대로입니다.") from None
     except Exception:  # noqa: BLE001 - provider detail never reaches the client
-        raise MablopError("provider_error", "챗봇 응답을 생성하지 못했습니다. 저장된 본문은 그대로입니다.") from None
+        raise MablopError("provider_error", "마블로브 응답을 생성하지 못했습니다. 저장된 본문은 그대로입니다.") from None
     if (
         not isinstance(result, dict)
         or not isinstance(result.get("markdown"), str)
         or not result["markdown"].strip()
         or not isinstance(result.get("assistantMessage"), str)
     ):
-        raise MablopError("provider_schema_invalid", "챗봇 응답 형식이 올바르지 않습니다.")
+        raise MablopError("provider_schema_invalid", "마블로브 응답 형식이 올바르지 않습니다.")
     return result
 
 

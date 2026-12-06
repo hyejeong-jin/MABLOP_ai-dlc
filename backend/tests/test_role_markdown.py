@@ -29,9 +29,9 @@ def role_file(tmp_path, monkeypatch):
 
 def test_packaged_v1_loads_with_all_sections():
     role = loader.load_role_markdown()
-    assert role["roleId"] == "draft-editor" and role["version"] == "1.0.0"
+    assert role["roleId"] == "draft-editor" and role["version"] == "1.1.0"
     assert role["checksum"].startswith("sha256:")
-    assert loader.metadata(role) == {"roleId": "draft-editor", "version": "1.0.0", "checksum": role["checksum"]}
+    assert loader.metadata(role) == {"roleId": "draft-editor", "version": "1.1.0", "checksum": role["checksum"]}
     for section in loader.REQUIRED_SECTIONS:
         assert f"## {section}" in role["text"]
 

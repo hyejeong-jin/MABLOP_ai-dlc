@@ -48,7 +48,7 @@ function wire(opts: Options = {}) {
       case "send-chat-turn":
         if (failNext) {
           failNext = false;
-          throw new ApiRequestError(502, "provider_error", "챗봇 응답을 생성하지 못했습니다. 저장된 본문은 그대로입니다.");
+          throw new ApiRequestError(502, "provider_error", "마블로브 응답을 생성하지 못했습니다. 저장된 본문은 그대로입니다.");
         }
         return {
           session: { sessionId: body.sessionId },
@@ -107,7 +107,7 @@ test("a provider error keeps body and history and retry reuses the same clientTu
   fireEvent.click(screen.getByRole("button", { name: "보내기" }));
 
   const alert = await screen.findByRole("alert");
-  expect(alert).toHaveTextContent("챗봇 응답을 생성하지 못했습니다");
+  expect(alert).toHaveTextContent("마블로브 응답을 생성하지 못했습니다");
   expect(screen.getByLabelText("생성된 마크다운")).toHaveTextContent("본문 A");
   expect(screen.getByText("고쳐줘")).toBeInTheDocument();
 

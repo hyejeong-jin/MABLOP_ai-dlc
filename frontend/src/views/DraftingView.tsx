@@ -15,6 +15,7 @@ import type {
   ExcludedResearchRun,
 } from "../api";
 import { formatKstDateTime } from "../format";
+import { useTypewriter } from "../components/useTypewriter";
 import { capImages, resizeImage, MAX_IMAGES } from "../images";
 
 // one attached image + its optional user description (cost-0 caption path, Req 3.4).
@@ -705,9 +706,19 @@ function DraftResult(props: {
             아직 학습한 글이 없어 일반 문체로 작성되었습니다. 스타일 학습을 마치면 내 문체가 반영됩니다.
           </p>
         )}
-        <pre className="draft-output" aria-label="초안 결과">{markdown}</pre>
+        <TypedDraft text={markdown} />
       </div>
     );
   }
   return null;
+}
+
+// The finished draft is revealed as if typed, instead of appearing all at once.
+function TypedDraft({ text }: { text: string }) {
+  const [shown, typing] = useTypewriter(text, true);
+  return (
+    <pre className={typing ? "draft-output is-typing" : "draft-output"} aria-label="초안 결과">
+      {shown}
+    </pre>
+  );
 }

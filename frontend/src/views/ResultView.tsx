@@ -3,17 +3,19 @@
 // (get-result, kind "draft") with copy / download. Keeps no copy of a draft in the browser.
 // get-result and delete-draft need no Grant, so this view sends no grantId (Req 20.8, 20.9).
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CircleAlert, Copy, Download, Info, Trash2 } from "lucide-react";
+import { CircleAlert, Copy, Download, Info, MessageSquare, SquarePen, Trash2 } from "lucide-react";
 import { postJson } from "../api";
 import type { DraftProvenance } from "../api";
 import { SourceLabel } from "../components/SourceLabel";
 import { DraftChat } from "../components/DraftChat";
 import { safeExternalUrl } from "../components/ResearchSummary";
 import { formatKst } from "../format";
+import { useTypewriter } from "../components/useTypewriter";
 
 export interface ResultViewProps {
   focusDraftId?: string | null; // draft just generated; selected once, then onFocusHandled
   onFocusHandled?: () => void;
+  onNewDraft?: () => void; // "새 초안 만들기" in the sidebar opens the 초안 작성 tab
 }
 
 interface DraftEntry {
@@ -67,7 +69,7 @@ function sortNewestFirst(entries: DraftEntry[]): DraftEntry[] {
   });
 }
 
-export function ResultView({ focusDraftId = null, onFocusHandled }: ResultViewProps) {
+export function ResultView({ focusDraftId = null, onFocusHandled, onNewDraft }: ResultViewProps) {
   const [drafts, setDrafts] = useState<DraftEntry[]>([]);
   const [listLoaded, setListLoaded] = useState(false);
   const [listError, setListError] = useState("");
@@ -201,133 +203,176 @@ export function ResultView({ focusDraftId = null, onFocusHandled }: ResultViewPr
   }
 
   const isEmpty = listLoaded && !listError && drafts.length === 0;
+  const selectedTitle = drafts.find((d) => d.draftId === selectedId)?.title;
+  const currentText = chatMarkdown ?? body ?? "";
+
+  const renderDocument = (animate: boolean) => (
+    <DocumentCard
+      text={currentText}
+      animate={animate}
+      copied={copied}
+      onCopy={() => void copy()}
+      onDownload={download}
+    />
+  );
 
   return (
-    <section>
-      <h2 className="page-title">본문 디벨롭하기</h2>
-      <p className="page-lead">지금까지 만든 초안입니다. 항목을 선택하면 본문을 보고, 대화로 다듬을 수 있어요.</p>
+    <section className="chat-app">
+      <h2 className="page-title sr-only">본문 디벨롭하기</h2>
 
-      {listError && (
-        <div className="callout callout-error" role="alert">
-          <CircleAlert size={16} aria-hidden="true" />
-          <p>{listError}</p>
-        </div>
-      )}
-
-      <div className="history-layout">
-        <div>
-          {!listLoaded && (
-            <p className="meta" role="status">
-              초안 목록을 불러오는 중...
-            </p>
-          )}
-          {isEmpty && <p className="meta">아직 만든 초안이 없습니다.</p>}
-          {drafts.length > 0 && (
-            <ul className="history-list" aria-label="초안 기록">
-              {drafts.map((d) => {
-                const selected = d.draftId === selectedId;
-                const confirming = d.draftId === confirmingId;
-                return (
-                  <li
-                    key={d.draftId}
-                    className="history-item"
-                    aria-current={selected ? "true" : undefined}
-                  >
-                    <button type="button" onClick={() => void select(d.draftId)}>
-                      <span>{d.title}</span>
-                      <span className="meta">{formatKst(d.createdAt)}</span>
-                    </button>
-                    {confirming ? (
-                      <span className="confirm-inline">
-                        <button
-                          type="button"
-                          className="btn-sm"
-                          disabled={deletingId === d.draftId}
-                          onClick={() => void confirmDelete(d.draftId)}
-                        >
-                          확인
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-sm"
-                          disabled={deletingId === d.draftId}
-                          onClick={() => setConfirmingId(null)}
-                        >
-                          취소
-                        </button>
-                      </span>
-                    ) : (
-                      <button type="button" aria-label="삭제" onClick={() => askDelete(d.draftId)}>
-                        <Trash2 size={16} aria-hidden="true" />
+      <aside className="chat-sidebar" aria-label="초안 대화방">
+        {onNewDraft && (
+          <button type="button" className="chat-new btn-with-icon" onClick={onNewDraft}>
+            <SquarePen size={16} aria-hidden="true" />
+            새 초안 만들기
+          </button>
+        )}
+        <p className="chat-sidebar-label">내 초안</p>
+        {listError && (
+          <div className="callout callout-error" role="alert">
+            <CircleAlert size={16} aria-hidden="true" />
+            <p>{listError}</p>
+          </div>
+        )}
+        {!listLoaded && (
+          <p className="meta" role="status">
+            초안 목록을 불러오는 중...
+          </p>
+        )}
+        {isEmpty && <p className="meta">아직 만든 초안이 없습니다.</p>}
+        {drafts.length > 0 && (
+          <ul className="history-list" aria-label="초안 기록">
+            {drafts.map((d) => {
+              const selected = d.draftId === selectedId;
+              const confirming = d.draftId === confirmingId;
+              return (
+                <li key={d.draftId} className="history-item" aria-current={selected ? "true" : undefined}>
+                  <button type="button" onClick={() => void select(d.draftId)}>
+                    <span>{d.title}</span>
+                    <span className="meta">{formatKst(d.createdAt)}</span>
+                  </button>
+                  {confirming ? (
+                    <span className="confirm-inline">
+                      <button
+                        type="button"
+                        className="btn-sm"
+                        disabled={deletingId === d.draftId}
+                        onClick={() => void confirmDelete(d.draftId)}
+                      >
+                        확인
                       </button>
-                    )}
-                    {deleteError[d.draftId] && (
-                      <div className="callout callout-error" role="alert">
-                        <CircleAlert size={16} aria-hidden="true" />
-                        <p>{deleteError[d.draftId]}</p>
-                      </div>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-
-        <div className="history-body">
-          {!selectedId && drafts.length > 0 && (
-            <p className="meta">왼쪽 목록에서 초안을 선택하세요.</p>
-          )}
-
-          {selectedId && bodyLoading && (
-            <div className="callout" role="status">
-              <Info size={16} aria-hidden="true" />
-              <p>초안을 불러오는 중...</p>
-            </div>
-          )}
-
-          {selectedId && bodyError && (
-            <div className="callout callout-error" role="alert">
-              <CircleAlert size={16} aria-hidden="true" />
-              <p>{bodyError}</p>
-            </div>
-          )}
-
-          {selectedId && !bodyLoading && body !== null && (
-            <div>
-              <div className="draft-result-actions">
-                <span className="meta">Markdown</span>
-                <div>
-                  <button type="button" className="btn-sm btn-with-icon" onClick={() => void copy()}>
-                    <Copy size={14} aria-hidden="true" />
-                    복사
-                  </button>
-                  <button type="button" className="btn-sm btn-with-icon" onClick={download}>
-                    <Download size={14} aria-hidden="true" />
-                    다운로드
-                  </button>
-                  {copied && (
-                    <span role="status" className="meta">
-                      복사됨
+                      <button
+                        type="button"
+                        className="btn-sm"
+                        disabled={deletingId === d.draftId}
+                        onClick={() => setConfirmingId(null)}
+                      >
+                        취소
+                      </button>
                     </span>
+                  ) : (
+                    <button type="button" aria-label="삭제" onClick={() => askDelete(d.draftId)}>
+                      <Trash2 size={15} aria-hidden="true" />
+                    </button>
                   )}
-                </div>
-              </div>
-              <pre className="draft-output" aria-label="생성된 마크다운">
-                {chatMarkdown ?? body}
-              </pre>
-              {provenance && !isSameDisplayText(chatMarkdown ?? body, materialDisplayText(provenance)) && (
+                  {deleteError[d.draftId] && (
+                    <div className="callout callout-error" role="alert">
+                      <CircleAlert size={16} aria-hidden="true" />
+                      <p>{deleteError[d.draftId]}</p>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </aside>
+
+      <div className="chat-main">
+        <header className="chat-topbar">
+          <MessageSquare size={16} aria-hidden="true" />
+          <span>{selectedTitle ?? "본문 디벨롭하기"}</span>
+        </header>
+
+        {!selectedId && (
+          <div className="chat-empty">
+            <p className="chat-empty-title">초안 하나가 대화방 하나예요</p>
+            <p className="meta">
+              {drafts.length > 0
+                ? "왼쪽 목록에서 초안을 선택하세요."
+                : "초안을 만들면 여기서 마블로브와 대화하며 본문을 다듬을 수 있어요."}
+            </p>
+          </div>
+        )}
+
+        {selectedId && bodyLoading && (
+          <div className="chat-empty" role="status">
+            <Info size={16} aria-hidden="true" />
+            <p>초안을 불러오는 중...</p>
+          </div>
+        )}
+
+        {selectedId && bodyError && (
+          <div className="callout callout-error chat-error" role="alert">
+            <CircleAlert size={16} aria-hidden="true" />
+            <p>{bodyError}</p>
+          </div>
+        )}
+
+        {selectedId && !bodyLoading && body !== null && (
+          <DraftChat
+            key={selectedId}
+            draftId={selectedId}
+            title={selectedTitle}
+            onMarkdownChange={setChatMarkdown}
+            renderDocument={renderDocument}
+            intro={
+              provenance && !isSameDisplayText(currentText, materialDisplayText(provenance)) ? (
                 <ProvenanceSection provenance={provenance} />
-              )}
-              <DraftChat key={selectedId} draftId={selectedId} onMarkdownChange={setChatMarkdown} />
-            </div>
-          )}
-        </div>
+              ) : null
+            }
+          />
+        )}
       </div>
     </section>
   );
 }
 
+// The current body inside 마블로브's latest message, with copy / download.
+function DocumentCard(props: {
+  text: string;
+  animate: boolean;
+  copied: boolean;
+  onCopy: () => void;
+  onDownload: () => void;
+}) {
+  const [shown, typing] = useTypewriter(props.text, props.animate);
+  return (
+    <div className="chat-doc">
+      <div className="chat-doc-head">
+        <span className="meta">본문 Markdown</span>
+        <div>
+          <button type="button" className="btn-sm btn-with-icon" onClick={props.onCopy}>
+            <Copy size={14} aria-hidden="true" />
+            복사
+          </button>
+          <button type="button" className="btn-sm btn-with-icon" onClick={props.onDownload}>
+            <Download size={14} aria-hidden="true" />
+            다운로드
+          </button>
+          {props.copied && (
+            <span role="status" className="meta">
+              복사됨
+            </span>
+          )}
+        </div>
+      </div>
+      <pre className={typing ? "chat-doc-body is-typing" : "chat-doc-body"} aria-label="생성된 마크다운">
+        {shown}
+      </pre>
+    </div>
+  );
+}
 // "사용한 글 재료": segment labels as text badges; source links only on fact segments.
 function ProvenanceSection({ provenance }: { provenance: DraftProvenance }) {
   const sources = Array.isArray(provenance.sources) ? provenance.sources : [];
@@ -335,8 +380,8 @@ function ProvenanceSection({ provenance }: { provenance: DraftProvenance }) {
   const byId = new Map(sources.map((s) => [s.sourceId, s]));
   if (!sources.length) return null; // no sources => no material panel (Req 5.4)
   return (
-    <section className="page-section" aria-label="사용한 글 재료">
-      <h3 className="section-title">사용한 글 재료</h3>
+    <section className="chat-material" aria-label="사용한 글 재료">
+      <p className="chat-material-title">사용한 글 재료</p>
       <p className="source-meta">출처 {sources.length}개</p>
       {segments.length > 0 && (
         <ul className="stack">

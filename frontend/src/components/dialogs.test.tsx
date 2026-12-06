@@ -53,7 +53,7 @@ test("dialogs close with the close button and with Escape", async () => {
 test("UpdateNotesDialog lists releases newest first", () => {
   render(<UpdateNotesDialog onClose={() => {}} />);
   const versions = screen.getAllByText(/^v\d+\.\d+\.\d+$/).map((el) => el.textContent);
-  expect(versions[0]).toBe("v1.2.0");
+  expect(versions[0]).toBe("v1.3.0");
   expect(versions[versions.length - 1]).toBe("v1.0.0");
   expect(screen.getByText("첫 릴리스")).toBeInTheDocument();
   expect(screen.getByText("MABLOP 서비스 오픈")).toBeInTheDocument();

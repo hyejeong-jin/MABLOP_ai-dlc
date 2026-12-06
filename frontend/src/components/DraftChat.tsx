@@ -1,16 +1,25 @@
-// Draft_Session chat panel for the 본문 디벨롭하기 tab (Req 6.1-6.9, 12.3, 12.4).
-// Shows the ordered user/assistant turns of the session attached to one Draft, sends new turns with
-// streaming (stream-chat-turn) or the synchronous send-chat-turn fallback, and reports the latest
-// saved Markdown to the parent. A provider error keeps the body and history and offers a retry that
-// reuses the same clientTurnId (the server replays a turn it already completed).
-import { useEffect, useRef, useState } from "react";
-import { CircleAlert, Info, RotateCcw, Send } from "lucide-react";
+// 본문 디벨롭하기 chat thread for one Draft (one Draft = one chat room; Req 6.1-6.9, 12.3, 12.4).
+// The user's requests appear as right-aligned bubbles and 마블로브's replies on the left, like a chat
+// assistant. The current body always sits in the latest 마블로브 message. New turns are sent with
+// streaming (stream-chat-turn) or the synchronous send-chat-turn fallback; replies that arrive while
+// the user watches are revealed with a typing effect. A provider error keeps the body and history and
+// offers a retry that reuses the same clientTurnId (the server replays a turn it already completed).
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { ArrowUp, CircleAlert, RotateCcw } from "lucide-react";
 import { newRequestId, postJson, sendChatTurnStreaming } from "../api";
 import type { ChatTurn, ChatTurnResponse, DraftSessionSnapshot, DraftSessionSummary } from "../api";
+import { useTypewriter } from "./useTypewriter";
+
+export const ASSISTANT_NAME = "마블로브";
 
 export interface DraftChatProps {
   draftId: string;
+  title?: string;
   onMarkdownChange?: (markdown: string) => void;
+  /** Renders the current body card; `animate` is true right after a turn completes. */
+  renderDocument?: (animate: boolean) => ReactNode;
+  /** Shown under the first 마블로브 message (e.g. the 사용한 글 재료 panel). */
+  intro?: ReactNode;
 }
 
 interface PendingTurn {
@@ -33,7 +42,38 @@ export function mergeTurn(turns: ChatTurn[], turn: ChatTurn): ChatTurn[] {
   return sortTurns([...turns.filter((t) => t.turnNo !== turn.turnNo), turn]);
 }
 
-export function DraftChat({ draftId, onMarkdownChange }: DraftChatProps) {
+function Avatar() {
+  return (
+    <span className="chat-avatar" aria-hidden="true">
+      M
+    </span>
+  );
+}
+
+function AssistantMessage({ text, animate, children }: { text: string; animate: boolean; children?: ReactNode }) {
+  const [shown, typing] = useTypewriter(text, animate);
+  return (
+    <div className="chat-msg chat-msg-assistant">
+      <Avatar />
+      <div className="chat-msg-body">
+        <span className="chat-name">{ASSISTANT_NAME}</span>
+        <p className={typing ? "chat-text is-typing" : "chat-text"}>{shown}</p>
+        {!typing && children}
+      </div>
+    </div>
+  );
+}
+
+function UserMessage({ text, failed }: { text: string; failed?: boolean }) {
+  return (
+    <div className="chat-msg chat-msg-user">
+      <p className="chat-bubble">{text}</p>
+      {failed && <span className="meta chat-failed">전송 실패</span>}
+    </div>
+  );
+}
+
+export function DraftChat({ draftId, title, onMarkdownChange, renderDocument, intro }: DraftChatProps) {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [loading, setLoading] = useState(true);
@@ -44,8 +84,11 @@ export function DraftChat({ draftId, onMarkdownChange }: DraftChatProps) {
   const [notice, setNotice] = useState("");
   const [sendError, setSendError] = useState("");
   const [pending, setPending] = useState<PendingTurn | null>(null);
+  // Turn completed while the user was watching: its reply and the new body are typed out.
+  const [freshTurnNo, setFreshTurnNo] = useState<number | null>(null);
 
   const aliveRef = useRef(true);
+  const endRef = useRef<HTMLDivElement | null>(null);
   const markdownCb = useRef(onMarkdownChange);
   markdownCb.current = onMarkdownChange;
 
@@ -55,6 +98,11 @@ export function DraftChat({ draftId, onMarkdownChange }: DraftChatProps) {
       aliveRef.current = false;
     };
   }, []);
+
+  // Keep the newest message in view, as a chat app does.
+  useLayoutEffect(() => {
+    endRef.current?.scrollIntoView?.({ block: "end" });
+  }, [turns.length, pending, sending]);
 
   // Open the newest existing session of this draft, if any (a session is created on the first send).
   useEffect(() => {
@@ -85,11 +133,14 @@ export function DraftChat({ draftId, onMarkdownChange }: DraftChatProps) {
 
   function applyCompleted(res: ChatTurnResponse, fallback: boolean) {
     if (!aliveRef.current) return;
-    if (res?.turn) setTurns((cur) => mergeTurn(cur, res.turn));
+    if (res?.turn) {
+      setTurns((cur) => mergeTurn(cur, res.turn));
+      setFreshTurnNo(res.turn.turnNo);
+    }
     if (typeof res?.markdown === "string" && res.markdown) markdownCb.current?.(res.markdown);
     setPending(null);
     setSendError("");
-    setNotice(fallback ? "스트리밍이 끊겨 저장된 완성본을 대신 불러왔어요." : "");
+    setNotice(fallback ? "연결이 끊겨 저장된 완성본을 대신 불러왔어요." : "");
   }
 
   async function run(message: string, clientTurnId: string) {
@@ -141,7 +192,7 @@ export function DraftChat({ draftId, onMarkdownChange }: DraftChatProps) {
       }
     } catch (err) {
       if (aliveRef.current) {
-        setSendError(errorMessage(err, "챗봇 응답을 생성하지 못했습니다. 본문과 대화 기록은 그대로예요."));
+        setSendError(errorMessage(err, "마블로브가 답하지 못했습니다. 본문과 대화 기록은 그대로예요."));
       }
     } finally {
       if (aliveRef.current) {
@@ -163,98 +214,120 @@ export function DraftChat({ draftId, onMarkdownChange }: DraftChatProps) {
     void run(pending.message, pending.clientTurnId);
   }
 
-  const shownPreview = preview === null ? null : preview.replace(MARKER, "\n");
+  function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    // Enter sends, Shift+Enter adds a line; never send while an IME (Korean) is composing.
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      submit();
+    }
+  }
+
+  const shownPreview = preview === null ? null : preview.split(MARKER)[0];
   const failedPending = pending && sendError && !sending ? pending : null;
+  const lastTurnNo = turns.length > 0 ? turns[turns.length - 1].turnNo : null;
+  const introText = title
+    ? `'${title}' 초안이에요. 고치고 싶은 부분을 편하게 말씀해 주세요. 대화할수록 본문이 조금씩 나아져요.`
+    : "초안이에요. 고치고 싶은 부분을 편하게 말씀해 주세요. 대화할수록 본문이 조금씩 나아져요.";
 
   return (
-    <section className="page-section" aria-label="본문 디벨롭하기 대화">
-      <h3 className="section-title">대화로 본문 다듬기</h3>
+    <section className="chat-room" aria-label="본문 디벨롭하기 대화">
+      <div className="chat-scroll">
+        <div className="chat-thread">
+          <AssistantMessage text={introText} animate={false}>
+            {intro}
+            {lastTurnNo === null && renderDocument?.(false)}
+          </AssistantMessage>
 
-      {loading && (
-        <p className="meta" role="status">
-          대화 기록을 불러오는 중...
-        </p>
-      )}
-      {loadError && (
-        <div className="callout callout-error" role="alert">
-          <CircleAlert size={16} aria-hidden="true" />
-          <p>{loadError}</p>
-        </div>
-      )}
-
-      {turns.length === 0 && !loading && !pending && <p className="meta">아직 대화가 없습니다. 수정하고 싶은 점을 적어 보세요.</p>}
-
-      {(turns.length > 0 || pending) && (
-        <ol className="stack" aria-label="대화 기록">
-          {turns.map((t) => (
-            <li key={t.turnNo} data-turn-no={t.turnNo}>
-              <p>
-                <strong>나</strong> <span>{t.userMessage}</span>
-              </p>
-              <p>
-                <strong>챗봇</strong> <span>{t.assistantMessage}</span>
-              </p>
-            </li>
-          ))}
-          {pending && (
-            <li data-pending="true">
-              <p>
-                <strong>나</strong> <span>{pending.message}</span>
-              </p>
-              {failedPending && <p className="meta">전송 실패</p>}
-            </li>
+          {loading && (
+            <p className="meta chat-status" role="status">
+              대화 기록을 불러오는 중...
+            </p>
           )}
-        </ol>
-      )}
-
-      {sending && (
-        <div className="callout" role="status">
-          <Info size={16} aria-hidden="true" />
-          <p>{shownPreview === null ? "응답을 기다리는 중..." : "응답을 받는 중..."}</p>
-        </div>
-      )}
-      {shownPreview !== null && shownPreview !== "" && (
-        <pre className="draft-output" aria-label="챗봇 응답 미리보기">
-          {shownPreview}
-        </pre>
-      )}
-      {notice && (
-        <p role="status" className="meta">
-          {notice}
-        </p>
-      )}
-      {sendError && (
-        <div className="callout callout-error" role="alert">
-          <CircleAlert size={16} aria-hidden="true" />
-          <p>{sendError}</p>
-          {failedPending && (
-            <button type="button" className="btn-sm btn-with-icon" onClick={retry}>
-              <RotateCcw size={14} aria-hidden="true" />
-              다시 시도
-            </button>
+          {loadError && (
+            <div className="callout callout-error" role="alert">
+              <CircleAlert size={16} aria-hidden="true" />
+              <p>{loadError}</p>
+            </div>
           )}
-        </div>
-      )}
 
-      <div>
-        <label htmlFor="draft-chat-input">수정 요청</label>
-        <textarea
-          id="draft-chat-input"
-          value={input}
-          rows={3}
-          disabled={sending}
-          onChange={(e) => setInput(e.target.value)}
-        />
-        <button
-          type="button"
-          className="btn-with-icon"
-          disabled={sending || !input.trim()}
-          onClick={submit}
-        >
-          <Send size={14} aria-hidden="true" />
-          보내기
-        </button>
+          {(turns.length > 0 || pending) && (
+            <ul className="chat-turns" aria-label="대화 기록">
+              {turns.map((t) => (
+                <li key={t.turnNo} data-turn-no={t.turnNo} className="chat-turn">
+                  <UserMessage text={t.userMessage} />
+                  <AssistantMessage text={t.assistantMessage} animate={t.turnNo === freshTurnNo}>
+                    {t.turnNo === lastTurnNo && renderDocument?.(t.turnNo === freshTurnNo)}
+                  </AssistantMessage>
+                </li>
+              ))}
+              {pending && (
+                <li data-pending="true" className="chat-turn">
+                  <UserMessage text={pending.message} failed={!!failedPending} />
+                  {sending && (
+                    <div className="chat-msg chat-msg-assistant" role="status">
+                      <Avatar />
+                      <div className="chat-msg-body">
+                        <span className="chat-name">{ASSISTANT_NAME}</span>
+                        {shownPreview ? (
+                          <p className="chat-text is-typing" aria-label="마블로브 응답 미리보기">{shownPreview}</p>
+                        ) : (
+                          <p className="chat-thinking">
+                            <span className="sr-only">마블로브가 본문을 다듬고 있어요</span>
+                            <i aria-hidden="true" />
+                            <i aria-hidden="true" />
+                            <i aria-hidden="true" />
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </li>
+              )}
+            </ul>
+          )}
+
+          {notice && (
+            <p role="status" className="meta chat-status">
+              {notice}
+            </p>
+          )}
+          {sendError && (
+            <div className="callout callout-error" role="alert">
+              <CircleAlert size={16} aria-hidden="true" />
+              <p>{sendError}</p>
+              {failedPending && (
+                <button type="button" className="btn-sm btn-with-icon" onClick={retry}>
+                  <RotateCcw size={14} aria-hidden="true" />
+                  다시 시도
+                </button>
+              )}
+            </div>
+          )}
+          <div ref={endRef} />
+        </div>
       </div>
+
+      <form
+        className="chat-composer"
+        onSubmit={(e) => {
+          e.preventDefault();
+          submit();
+        }}
+      >
+        <textarea
+          aria-label="수정 요청"
+          value={input}
+          rows={1}
+          disabled={sending}
+          placeholder="마블로브에게 수정 요청하기 (예: 도입부를 더 짧게 해 주세요)"
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={onKeyDown}
+        />
+        <button type="submit" className="chat-send" aria-label="보내기" disabled={sending || !input.trim()}>
+          <ArrowUp size={18} aria-hidden="true" />
+        </button>
+      </form>
+      <p className="chat-hint meta">Enter로 보내고, Shift+Enter로 줄을 바꿔요.</p>
     </section>
   );
 }
