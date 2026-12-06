@@ -51,8 +51,9 @@ def validate_action_payload(action: str, body: dict[str, Any]) -> dict[str, Any]
 
 
 DRAFT_PROVIDERS = frozenset({"bedrock", "gemini", "deepseek"})
-# gemini-2.0/2.5-flash are no longer served to new keys; the alias tracks the current free-tier Flash.
-_DEFAULT_GEMINI_MODEL = "gemini-flash-latest"
+# gemini-2.0/2.5-flash are no longer served to new keys. Flash-Lite is the cheapest current model
+# and answered a full draft prompt in ~6s, while the larger Flash alias took 170s+ (2026-12 test).
+_DEFAULT_GEMINI_MODEL = "gemini-flash-lite-latest"
 
 
 def draft_model() -> str:

@@ -14,7 +14,7 @@ import urllib.request
 
 _ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 _MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9.\-]{1,63}$")
-_TIMEOUT_SECONDS = 60
+_TIMEOUT_SECONDS = 120
 _RETRY_DELAY_SECONDS = 2
 
 
