@@ -42,11 +42,11 @@ test("connect a Claude key, never show it again, pick a model, and delete it", a
   expect(within(list).getByText("사용 중")).toBeInTheDocument();
 
   fireEvent.change(within(list).getByLabelText("모델"), { target: { value: "claude-sonnet-4-5" } });
-  await waitFor(() => expect(calls.at(-1)).toEqual({ action: "user-key-select", provider: "anthropic", model: "claude-sonnet-4-5" }));
+  await waitFor(() => expect(calls[calls.length - 1]).toEqual({ action: "user-key-select", provider: "anthropic", model: "claude-sonnet-4-5" }));
 
   fireEvent.click(within(list).getByRole("button", { name: "Claude (Anthropic) key 삭제" }));
   fireEvent.click(screen.getByRole("button", { name: "삭제 확인" }));
-  await waitFor(() => expect(calls.at(-1)).toEqual({ action: "user-key-delete", provider: "anthropic" }));
+  await waitFor(() => expect(calls[calls.length - 1]).toEqual({ action: "user-key-delete", provider: "anthropic" }));
   await waitFor(() => expect(screen.queryByRole("list", { name: "연결한 API key" })).toBeNull());
 });
 
