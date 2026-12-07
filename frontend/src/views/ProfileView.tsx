@@ -10,6 +10,7 @@ import { useAuth } from "../auth/AuthContext";
 import { formatKst } from "../format";
 import { ActivitySection } from "../components/ActivitySection";
 import { UsageSection } from "../components/UsageSection";
+import { OwnKeySection } from "../components/OwnKeySection";
 import { CapsLockHint, useCapsLock } from "../components/CapsLock";
 
 interface MeResponse {
@@ -141,6 +142,8 @@ export function ProfileView() {
           </dl>
         )}
       </section>
+
+      <OwnKeySection />
 
       <section className="card" aria-labelledby="profile-learning-title">
         <h3 className="section-title" id="profile-learning-title">

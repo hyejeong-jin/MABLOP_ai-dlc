@@ -18,6 +18,7 @@ import activity_store
 import admin_usage
 import auth_store
 import chat_service
+import user_provider_keys
 import drafting_engine
 import errors
 import grant_service
@@ -132,6 +133,8 @@ DISPATCH = {
 
 # Draft_Session chat actions (ai-draft-development-chatbot task 4.1).
 DISPATCH.update(chat_service.ACTIONS)
+# Members' own AI API keys ("내 API key").
+DISPATCH.update(user_provider_keys.ACTIONS)
 
 # The twenty actions added by user-auth-admin: an unexpected exception there is
 # reported with a generic message only (Req 6.6, 22.11).
@@ -183,7 +186,7 @@ AUTH_SCOPE_ACTIONS = frozenset(
 )
 
 
-AUTH_SCOPE_ACTIONS = AUTH_SCOPE_ACTIONS | chat_service.CHAT_ACTIONS
+AUTH_SCOPE_ACTIONS = AUTH_SCOPE_ACTIONS | chat_service.CHAT_ACTIONS | contracts.USER_KEY_ACTIONS
 
 
 def _research_fetch(url: str) -> str:

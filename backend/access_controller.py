@@ -240,7 +240,7 @@ ADMIN_BLOCKED_ACTIONS = frozenset(
         "resume-chat-turn",
         "delete-draft-session",
     }
-)
+) | contracts.USER_KEY_ACTIONS
 
 @dataclass(frozen=True)
 class RequestContext:

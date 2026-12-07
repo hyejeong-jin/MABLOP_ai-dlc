@@ -487,6 +487,9 @@ def admin_delete_user(body, ctx, now=None) -> dict:
     user_id = target["userId"]
     prefix = f"users/{user_id}/"
     account_key = f"{prefix}account.json"
+    import user_provider_keys
+
+    user_provider_keys.purge_user(user_id)  # the member's own API keys live in SSM, not S3
     for obj in s3store.list_keys(prefix):
         if obj["key"] != account_key:
             s3store.delete(obj["key"])

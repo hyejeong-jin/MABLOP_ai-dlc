@@ -564,6 +564,7 @@ EXPECTED_SIDS = {
     "LogsOnly",
     "ReadToken",
     "ManageGeminiKey",
+    "ManageUserKeys",
 }
 
 

@@ -40,6 +40,8 @@ afterEach(() => {
 function wireApi() {
   const calls: Record<string, unknown>[] = [];
   const postJson = vi.spyOn(api, "postJson").mockImplementation(async (body) => {
+    // user-key-status (내 API key option) is not a drafting step
+    if (body.action === "user-key-status") return { providers: [], active: null } as never;
     calls.push(body);
     switch (body.action) {
       case "issue-presigned-urls": {

@@ -40,6 +40,13 @@ Parameters:
     Default: /mablop/gemini-api-key
     Description: SSM Parameter Store path holding the admin-managed Gemini API key (SecureString).
 
+  # Members' own AI API keys ("내 API key"): one SecureString per member and provider under this
+  # prefix ({prefix}/{userId}/{provider}). Written only by the Lambda for the verified member.
+  MablopUserKeySsmPrefix:
+    Type: String
+    Default: /mablop/user-keys
+    Description: SSM Parameter Store path prefix for members' own AI API keys (SecureString).
+
   # Bedrock model ids - locked us-east-1 selections (decisions.md D14); override per-env.
   EmbeddingModelId:
     Type: String
@@ -218,6 +225,14 @@ Resources:
                   - ssm:GetParameter
                   - ssm:PutParameter
                 Resource: !Sub "arn:aws:ssm:us-east-1:${AWS::AccountId}:parameter${MablopGeminiKeySsmPath}"
+              # Members' own API keys: only parameters under the user-key prefix (no delete;
+              # removing a key overwrites it with a tombstone value).
+              - Sid: ManageUserKeys
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:PutParameter
+                Resource: !Sub "arn:aws:ssm:us-east-1:${AWS::AccountId}:parameter${MablopUserKeySsmPrefix}/*"
 
   # Single Python Lambda, routed by `action` (Req 8.1).
   MablopFunction:
@@ -250,6 +265,7 @@ Resources:
           MABLOP_BRAVE_KEY_SSM_PATH: !Ref MablopBraveKeySsmPath
           MABLOP_SERP_KEY_SSM_PATH: !Ref MablopSerpKeySsmPath
           MABLOP_GEMINI_KEY_SSM_PATH: !Ref MablopGeminiKeySsmPath
+          MABLOP_USER_KEY_SSM_PREFIX: !Ref MablopUserKeySsmPrefix
           MABLOP_EMBED_MODEL: !Ref EmbeddingModelId
           MABLOP_TEXT_MODEL: !Ref TextModelId
           MABLOP_STYLE_MODEL: !Ref StyleModelId

@@ -1,4 +1,4 @@
-﻿"""Handler auth unit tests (user-auth-admin Req 17.4, 20.7, 16.7, 17.9).
+"""Handler auth unit tests (user-auth-admin Req 17.4, 20.7, 16.7, 17.9).
 
 Checks the DISPATCH / AUTH_SCOPE_ACTIONS / ADMIN_ONLY_ACTIONS / BEDROCK_ACTIONS tables against
 literal action lists, that no refresh action exists, that a grantId in a header or query string
@@ -122,15 +122,17 @@ def test_dispatch_contains_the_eight_legacy_and_twentyone_new_actions(h):
     assert len(NEW_ACTIONS) == 42
     import chat_service
 
-    assert set(h.DISPATCH) == LEGACY_ACTIONS | NEW_ACTIONS | chat_service.CHAT_ACTIONS
+    import contracts
+    assert set(h.DISPATCH) == LEGACY_ACTIONS | NEW_ACTIONS | chat_service.CHAT_ACTIONS | contracts.USER_KEY_ACTIONS
     assert all(callable(fn) for fn in h.DISPATCH.values())
 
 
 def test_auth_scope_actions_are_exactly_the_twentyone_new_actions(h):
     import chat_service
 
-    assert h.AUTH_SCOPE_ACTIONS == frozenset(NEW_ACTIONS) | chat_service.CHAT_ACTIONS
-    assert len(h.AUTH_SCOPE_ACTIONS) == 42 + 6
+    import contracts
+    assert h.AUTH_SCOPE_ACTIONS == frozenset(NEW_ACTIONS) | chat_service.CHAT_ACTIONS | contracts.USER_KEY_ACTIONS
+    assert len(h.AUTH_SCOPE_ACTIONS) == 42 + 6 + 5
     assert h.AUTH_SCOPE_ACTIONS.isdisjoint(LEGACY_ACTIONS)
 
 

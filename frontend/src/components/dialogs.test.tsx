@@ -1,8 +1,8 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 
 import * as api from "../api";
-import { ManualDialog } from "./ManualDialog";
+import { MANUAL_STEPS, ManualDialog } from "./ManualDialog";
 import { UpdateNotesDialog } from "./UpdateNotesDialog";
 import { UsageSection } from "./UsageSection";
 
@@ -53,7 +53,7 @@ test("dialogs close with the close button and with Escape", async () => {
 test("UpdateNotesDialog lists releases newest first", () => {
   render(<UpdateNotesDialog onClose={() => {}} />);
   const versions = screen.getAllByText(/^v\d+\.\d+\.\d+$/).map((el) => el.textContent);
-  expect(versions[0]).toBe("v1.3.0");
+  expect(versions[0]).toBe("v1.4.0");
   expect(versions[versions.length - 1]).toBe("v1.0.0");
   expect(screen.getByText("첫 릴리스")).toBeInTheDocument();
   expect(screen.getByText("MABLOP 서비스 오픈")).toBeInTheDocument();
@@ -75,13 +75,21 @@ test("welcome manual without the checkbox does not hide the guide", () => {
   expect(onHideToday).not.toHaveBeenCalled();
 });
 
-test("manual shows a screen example with a description for every step", () => {
+test("manual is an index: one topic at a time, chosen from the 목차", () => {
   render(<ManualDialog onClose={() => {}} />);
-  const images = screen.getAllByRole("img");
-  expect(images.length).toBe(9);
-  for (const img of images) expect((img as HTMLImageElement).alt.length).toBeGreaterThan(10);
+  const index = screen.getByRole("navigation", { name: "매뉴얼 목차" });
+  const items = within(index).getAllByRole("button");
+  expect(items).toHaveLength(MANUAL_STEPS.length);
+  expect(screen.getAllByRole("heading", { level: 3 })).toHaveLength(1);
+  expect(screen.getByRole("heading", { level: 3 })).toHaveTextContent("가입하고 로그인하기");
+  expect(screen.getByRole("img").getAttribute("alt")!.length).toBeGreaterThan(10);
+
+  fireEvent.click(within(index).getByRole("button", { name: /내 API key로 원하는 모델 쓰기/ }));
+  expect(screen.getByRole("heading", { level: 3 })).toHaveTextContent("내 API key로 원하는 모델 쓰기");
+  expect(screen.getByText(/console\.anthropic\.com/)).toBeInTheDocument();
+  expect(within(index).getByRole("button", { name: /내 API key/ })).toHaveAttribute("aria-current", "true");
   expect(screen.queryByRole("checkbox")).toBeNull();
-  expect(screen.getAllByText(/AI 서비스 토큰 사용 권한/).length).toBeGreaterThan(0);
+  expect(screen.queryByText(/AI 서비스 토큰 사용 권한/)).toBeNull();
 });
 
 test("UsageSection shows cumulative tokens without a duplicate activity heat map", async () => {

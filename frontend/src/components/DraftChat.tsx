@@ -6,8 +6,8 @@
 // offers a retry that reuses the same clientTurnId (the server replays a turn it already completed).
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowUp, CircleAlert, RotateCcw } from "lucide-react";
-import { newRequestId, postJson, sendChatTurnStreaming } from "../api";
-import type { ChatTurn, ChatTurnResponse, DraftSessionSnapshot, DraftSessionSummary } from "../api";
+import { activeOwnKey, newRequestId, ownKeyRequest, postJson, sendChatTurnStreaming } from "../api";
+import type { ChatTurn, ChatTurnResponse, DraftSessionSnapshot, DraftSessionSummary, OwnKeyEntry, OwnKeyStatus } from "../api";
 import { useTypewriter } from "./useTypewriter";
 
 export const ASSISTANT_NAME = "마블로브";
@@ -86,6 +86,24 @@ export function DraftChat({ draftId, title, onMarkdownChange, renderDocument, in
   const [pending, setPending] = useState<PendingTurn | null>(null);
   // Turn completed while the user was watching: its reply and the new body are typed out.
   const [freshTurnNo, setFreshTurnNo] = useState<number | null>(null);
+  // Which model answers: the service default, or the member's own API key (마이페이지).
+  const [ownKey, setOwnKey] = useState<OwnKeyEntry | null>(null);
+  const [useOwn, setUseOwn] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    postJson<OwnKeyStatus>(ownKeyRequest.status())
+      .then((s) => {
+        if (!alive) return;
+        const active = activeOwnKey(s);
+        setOwnKey(active);
+        setUseOwn(active !== null); // a member who connected a key wants that model by default
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const aliveRef = useRef(true);
   const endRef = useRef<HTMLDivElement | null>(null);
@@ -157,10 +175,11 @@ export function DraftChat({ draftId, title, onMarkdownChange, renderDocument, in
         if (aliveRef.current) setSessionId(sid);
       }
       const sessionRef = sid;
+      const chosen = useOwn && ownKey ? { chatProvider: "own" } : {};
       const outcome = await sendChatTurnStreaming(
-        { sessionId: sessionRef, message, clientTurnId },
+        { sessionId: sessionRef, message, clientTurnId, ...chosen },
         () =>
-          postJson<ChatTurnResponse>({ action: "send-chat-turn", sessionId: sessionRef, message, clientTurnId }),
+          postJson<ChatTurnResponse>({ action: "send-chat-turn", sessionId: sessionRef, message, clientTurnId, ...chosen }),
         {
           onDelta: (text) => {
             if (!aliveRef.current) return;
@@ -323,6 +342,18 @@ export function DraftChat({ draftId, title, onMarkdownChange, renderDocument, in
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={onKeyDown}
         />
+        {ownKey && (
+          <select
+            className="chat-model"
+            aria-label="답변 모델"
+            value={useOwn ? "own" : "default"}
+            disabled={sending}
+            onChange={(e) => setUseOwn(e.target.value === "own")}
+          >
+            <option value="default">기본 모델</option>
+            <option value="own">{ownKey.model}</option>
+          </select>
+        )}
         <button type="submit" className="chat-send" aria-label="보내기" disabled={sending || !input.trim()}>
           <ArrowUp size={18} aria-hidden="true" />
         </button>

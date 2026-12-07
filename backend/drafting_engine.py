@@ -269,6 +269,10 @@ def provider_available(name: str) -> bool:
         return bool(gemini_policy.gemini_draft_policy()["budget"].get("available", True))
     if name == "deepseek":
         return provider_adapters.deepseek_adapter().available()
+    if name == "own":
+        import user_provider_keys
+
+        return user_provider_keys.active() is not None
     return False
 
 
@@ -282,6 +286,11 @@ def _provider_model(provider: str, tier: str = TIER_QUALITY) -> str:
         return gemini_policy.draft_model()
     if provider == "deepseek":
         return provider_policy.load_policy().record("deepseek").model
+    if provider == "own":
+        import user_provider_keys
+
+        selected = user_provider_keys.active()
+        return selected["model"] if selected else "own"
     return _model_for_tier(tier)
 
 
@@ -320,7 +329,7 @@ def generate_from_prompt(
     update never fails the generation (Req 22.4; design D20).
     """
     model_id = _provider_model(provider, tier)
-    if _prestreamed_text.get() is None:
+    if _prestreamed_text.get() is None and provider != "own":  # own key: the member's account limits apply
         # Per-call token cap and quotas are checked with the real prompt size before any call (Req 8.4).
         reason = usage_meter.check_provider_quota(provider, model_id, estimated_tokens=_estimate_tokens(prompt))
         if reason:
@@ -333,6 +342,10 @@ def generate_from_prompt(
             raw = bedrock.text_generate(prompt, model_id)
     elif provider == "deepseek":
         raw = deepseek_generate(prompt, model_id)
+    elif provider == "own":
+        import user_provider_keys
+
+        raw = user_provider_keys.generate(prompt)["text"]
     else:
         raw = gemini_generate(prompt, model_id)
     markdown = normalize_placeholders(
@@ -350,8 +363,8 @@ def generate_from_prompt(
 
     result = {"draftId": draft_id, "markdown": markdown, "draftKey": draft_key}
     if provider != "bedrock":
-        result.update({"provider": provider, "model": model_id, "cache": {"hit": False},
-                       "cost": {"status": usage_meter.cost_status(model_id)}})
+        cost = {"status": "user-paid"} if provider == "own" else {"status": usage_meter.cost_status(model_id)}
+        result.update({"provider": provider, "model": model_id, "cache": {"hit": False}, "cost": cost})
     return result
 
 
@@ -759,8 +772,8 @@ def provider_block_reason(name: str) -> str | None:
         if name == "gemini" and _active_gemini_transport() is not None and gemini_key_store.get_active_secret():
             return gemini_policy.gemini_draft_policy()["budget"].get("reason") or "provider_unavailable"
         return "provider_unavailable"
-    if name == "gemini":
-        return None  # provider_available already applied the Gemini quota
+    if name in ("gemini", "own"):
+        return None  # Gemini quota applied above; an own key has only the member's account limits
     return usage_meter.check_provider_quota(name, _provider_model(name))
 
 
@@ -784,7 +797,8 @@ def _run_provider_chain(primary: str, attempt, *, bedrock_fallback: bool, failur
     Returns (result, provider_used, attempts).
     """
     policy = policy or provider_policy.load_policy()
-    chain = [primary] + [n for n in policy.next_providers(primary) if n != primary]
+    # The member's own key never falls back to a service-paid provider.
+    chain = [primary] if primary == "own" else [primary] + [n for n in policy.next_providers(primary) if n != primary]
     attempts = []
     last_error = None
     for index, name in enumerate(chain):
@@ -837,6 +851,8 @@ def generate_draft(payload: dict, tier: str = TIER_QUALITY, provider: str | None
         provider = provider_policy.select_default_provider(provider_available)
     else:
         provider = gemini_policy.validate_draft_provider(requested)
+    if provider == "own" and not provider_available("own"):
+        raise MablopError("provider_unavailable", "마이페이지에서 내 API key를 먼저 등록해 주세요.")
     raw_keys = payload.get("imageKeys") or []
     # Only the acting user's own image keys are accepted; nothing is read before this check (Req 8.7).
     s3store.assert_own_image_keys(raw_keys)

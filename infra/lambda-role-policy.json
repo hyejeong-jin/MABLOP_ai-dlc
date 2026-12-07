@@ -90,6 +90,15 @@
         "ssm:PutParameter"
       ],
       "Resource": "arn:aws:ssm:us-east-1:${AccountId}:parameter${MablopGeminiKeySsmPath}"
+    },
+    {
+      "Sid": "ManageUserKeys",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:GetParameter",
+        "ssm:PutParameter"
+      ],
+      "Resource": "arn:aws:ssm:us-east-1:${AccountId}:parameter${MablopUserKeySsmPrefix}/*"
     }
   ]
 }

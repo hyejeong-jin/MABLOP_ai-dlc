@@ -583,7 +583,7 @@ export interface DraftProvenance {
 // The server decides the tier: every approved member gets "quality". "lite" stays only for old drafts.
 export type DraftTier = "quality" | "lite";
 
-export type DraftProvider = "bedrock" | "gemini";
+export type DraftProvider = "bedrock" | "gemini" | "own";
 
 export interface DraftResponse {
   draftId: string;
@@ -782,4 +782,47 @@ export async function sendChatTurnStreaming(
     // no saved result reachable
   }
   return { kind: "interrupted", retryable: true, reason: "stream_cut", lastSeq };
+}
+
+// --- 내 API key (members' own AI provider keys) -------------------------------------------------
+// The key is sent once on register and never comes back; responses carry only a hint like "sk-ant…9Qz".
+export type OwnProvider = "anthropic" | "openai" | "google";
+
+export const OWN_PROVIDER_LABEL: Record<OwnProvider, string> = {
+  anthropic: "Claude (Anthropic)",
+  openai: "ChatGPT (OpenAI)",
+  google: "Gemini (Google)",
+};
+
+export interface OwnKeyEntry {
+  provider: OwnProvider;
+  label: string;
+  model: string;
+  keyHint: string;
+  keyFingerprint: string;
+  createdAt: string;
+  updatedAt: string;
+  lastUsedAt: string | null;
+  active: boolean;
+}
+
+export interface OwnKeyStatus {
+  providers: OwnKeyEntry[];
+  active: OwnProvider | null;
+  models?: string[];
+}
+
+// Request bodies; views send them with postJson so tests can stub one function.
+export const ownKeyRequest = {
+  status: () => ({ action: "user-key-status" }),
+  register: (provider: OwnProvider, apiKey: string) => ({ action: "user-key-register", provider, apiKey }),
+  select: (provider: OwnProvider, model?: string) => ({ action: "user-key-select", provider, ...(model ? { model } : {}) }),
+  remove: (provider: OwnProvider) => ({ action: "user-key-delete", provider }),
+  models: (provider: OwnProvider) => ({ action: "user-key-models", provider }),
+};
+
+
+/** The selected own key, e.g. { provider: "anthropic", model: "claude-opus-4-1" }, or null. */
+export function activeOwnKey(status: OwnKeyStatus | null | undefined): OwnKeyEntry | null {
+  return status?.providers.find((p) => p.active) ?? null;
 }

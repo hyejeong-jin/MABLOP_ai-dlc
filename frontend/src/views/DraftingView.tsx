@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CircleAlert, Check, Copy, Download, Info, Sparkles } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
-import { postJson, ApiRequestError, generateDraftStreaming, newRequestId } from "../api";
+import { postJson, ApiRequestError, activeOwnKey, generateDraftStreaming, newRequestId, ownKeyRequest } from "../api";
 import type {
   DraftResponse,
   DraftTier,
@@ -13,6 +13,8 @@ import type {
   ResearchRunSummary,
   ResearchSummaryData,
   ExcludedResearchRun,
+  OwnKeyEntry,
+  OwnKeyStatus,
 } from "../api";
 import { formatKstDateTime } from "../format";
 import { useTypewriter } from "../components/useTypewriter";
@@ -136,6 +138,18 @@ export function DraftingView({
   const [draftTier, setDraftTier] = useState<DraftTier | undefined>(undefined);
   const [draftProvider, setDraftProvider] = useState<DraftProvider>("bedrock");
   const [providerUsed, setProviderUsed] = useState<DraftProvider | undefined>(undefined);
+  // The member's own API key (마이페이지), if connected: offered as "내 API key" in the provider select.
+  const [ownKey, setOwnKey] = useState<OwnKeyEntry | null>(null);
+  useEffect(() => {
+    if (!isMember) return;
+    let alive = true;
+    postJson<OwnKeyStatus>(ownKeyRequest.status())
+      .then((s) => alive && setOwnKey(activeOwnKey(s)))
+      .catch(() => undefined); // optional; the select simply has no own-key option
+    return () => {
+      alive = false;
+    };
+  }, [isMember]);
   // Progressive display (streamed deltas or typing effect), interruption reason, request id for retries.
   const [preview, setPreview] = useState("");
   const [interruption, setInterruption] = useState<Interruption | null>(null);
@@ -312,7 +326,7 @@ export function DraftingView({
         outline,
         notes,
         imageKeys,
-        ...(isMember && draftProvider === "gemini" ? { draftProvider: "gemini" } : {}),
+        ...(isMember && draftProvider !== "bedrock" ? { draftProvider } : {}),
         // research runs are sent only when selected (request is unchanged otherwise)
         ...(selectedRunIds.length ? { researchRunIds: [...selectedRunIds] } : {}),
       };
@@ -345,7 +359,7 @@ export function DraftingView({
       setMarkdown(draft.markdown);
       setGeneralStyle(draft.generalStyle === true);
       setDraftTier(draft.tier);
-      setProviderUsed(draft.provider ?? (draftProvider === "gemini" ? "gemini" : "bedrock"));
+      setProviderUsed(draft.provider ?? draftProvider);
       onDraftCreated?.(draft.draftId);
     } catch (err) {
       // Keep the request id only for an in-progress (409) answer so the retry stays idempotent.
@@ -379,9 +393,16 @@ export function DraftingView({
               <select value={draftProvider} onChange={(e) => setDraftProvider(e.target.value as DraftProvider)} disabled={loading}>
                 <option value="bedrock">Bedrock (기본)</option>
                 <option value="gemini">Gemini</option>
+                <option value="own" disabled={!ownKey}>
+                  {ownKey ? `내 API key · ${ownKey.label} · ${ownKey.model}` : "내 API key (마이페이지에서 연결)"}
+                </option>
               </select>
             </label>
-            <p className="field-hint">Gemini를 선택하면 서버에 보관된 관리자 키와 정책을 확인한 뒤 초안을 생성해요. 키가 없거나 정책상 사용할 수 없으면 명확한 오류를 표시합니다.</p>
+            <p className="field-hint">
+              {draftProvider === "own"
+                ? "내 API key로 고른 모델이 초안을 써요. 요금은 내 API 계정에 청구되고, 큰 모델은 몇 분 걸릴 수 있어요."
+                : "Gemini를 선택하면 서버에 보관된 관리자 키와 정책을 확인한 뒤 초안을 생성해요. Claude Opus 같은 다른 모델은 마이페이지에서 내 API key를 연결하면 쓸 수 있어요."}
+            </p>
           </fieldset>
         )}
         <div className="field-group">
@@ -669,7 +690,7 @@ function DraftResult(props: {
           <div className="draft-result-heading">
             <h3 className="section-title">생성된 초안</h3>
             {provider && (
-              <span className="badge badge-active"><Sparkles size={12} aria-hidden="true" />{provider === "gemini" ? "Gemini" : "Bedrock"}</span>
+              <span className="badge badge-active"><Sparkles size={12} aria-hidden="true" />{provider === "gemini" ? "Gemini" : provider === "own" ? "내 API key" : "Bedrock"}</span>
             )}
             {tier && (
               <span className={tier === "lite" ? "badge badge-pending" : "badge badge-active"}>

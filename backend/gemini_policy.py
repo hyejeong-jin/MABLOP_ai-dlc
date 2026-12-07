@@ -50,7 +50,8 @@ def validate_action_payload(action: str, body: dict[str, Any]) -> dict[str, Any]
     raise MablopError("bad_request", "unknown Gemini key action")
 
 
-DRAFT_PROVIDERS = frozenset({"bedrock", "gemini", "deepseek"})
+# "own" = the member's own API key and model (user_provider_keys); the member's account pays.
+DRAFT_PROVIDERS = frozenset({"bedrock", "gemini", "deepseek", "own"})
 # gemini-2.0/2.5-flash are no longer served to new keys. Flash-Lite is the cheapest current model
 # and answered a full draft prompt in ~6s, while the larger Flash alias took 170s+ (2026-12 test).
 _DEFAULT_GEMINI_MODEL = "gemini-flash-lite-latest"
@@ -67,7 +68,7 @@ def validate_draft_provider(value: Any) -> str:
     if value is None or value == "":
         return "bedrock"
     if value not in DRAFT_PROVIDERS:
-        raise MablopError("validation_error", "draftProvider must be bedrock, gemini or deepseek")
+        raise MablopError("validation_error", "draftProvider must be bedrock, gemini, deepseek or own")
     return value
 
 

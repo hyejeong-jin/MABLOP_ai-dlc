@@ -955,3 +955,37 @@ select, input:not([type="checkbox"]):not([type="file"]):not([type="radio"]) { mi
   .is-typing::after, .chat-thinking i { animation: none; }
   .chat-scroll { scroll-behavior: auto; }
 }
+
+/* 마이페이지: 내 API key */
+.ownkey-list { display: grid; gap: 10px; margin: 0 0 18px; padding: 0; list-style: none; }
+.ownkey-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, 240px) auto; align-items: end; gap: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; }
+.ownkey-main p { margin: 0; }
+.ownkey-name { display: flex; align-items: center; gap: 8px; font-weight: 650; }
+.ownkey-actions { display: flex; gap: 6px; }
+.ownkey-form { display: grid; grid-template-columns: 200px minmax(0, 1fr) auto; align-items: end; gap: 12px; }
+.ownkey-form .btn-primary { min-height: 44px; }
+@media (max-width: 640px) {
+  .ownkey-row, .ownkey-form { grid-template-columns: 1fr; }
+}
+.chat-composer .chat-model { flex: none; width: auto; max-width: 180px; min-height: 36px !important; height: 36px; padding: 0 28px 0 10px; border: 0; border-radius: 18px; background-color: var(--bg); color: var(--ink-2); font-size: 13px; }
+
+/* 사용자 매뉴얼: index + one topic */
+.manual-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 24px; align-items: start; margin: 4px 0 16px; }
+.manual-index { position: sticky; top: 0; display: grid; gap: 14px; }
+.manual-group ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.manual-group-title { margin: 0 0 4px 10px; color: var(--ink-3); font-size: 12px; font-weight: 700; }
+.manual-index-item { width: 100%; min-height: 36px; padding: 7px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--ink-2); font-size: 14px; font-weight: 550; text-align: left; line-height: 1.4; }
+.manual-index-item:hover:not(:disabled) { background: var(--bg); color: var(--ink); }
+.manual-index-item[aria-current="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+.manual-topic { display: grid; gap: 10px; min-width: 0; }
+.manual-topic h3 { margin: 0; font-size: 18px; line-height: 1.4; }
+.manual-topic > p { margin: 0; color: var(--ink-2); font-size: 14.5px; line-height: 1.75; }
+.manual-topic .manual-topic-group { color: var(--ink-3); font-size: 12px; font-weight: 650; }
+.manual-back { display: none; justify-self: start; }
+@media (max-width: 640px) {
+  .manual-layout { grid-template-columns: 1fr; }
+  .manual-layout .manual-topic { display: none; }
+  .manual-layout.is-topic .manual-index { display: none; }
+  .manual-layout.is-topic .manual-topic { display: grid; }
+  .manual-back { display: inline-flex; }
+}

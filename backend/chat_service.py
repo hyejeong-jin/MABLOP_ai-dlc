@@ -74,7 +74,7 @@ def default_provider(request: dict) -> dict:
 
     def attempt(name):
         model = drafting_engine._provider_model(name, tier)
-        reason = usage_meter.check_provider_quota(name, model, estimated_tokens=estimated)
+        reason = None if name == "own" else usage_meter.check_provider_quota(name, model, estimated_tokens=estimated)
         if reason:  # per-call token cap and quota are re-checked with the real prompt size
             raise MablopError("quota_exceeded", f"{name} chat quota is exhausted ({reason})",
                               retryable=provider_policy.BLOCK_REASONS.get(reason, False), reason=reason)
@@ -83,11 +83,21 @@ def default_provider(request: dict) -> dict:
                 raw = drafting_engine.bedrock.text_generate(prompt, model)
             elif name == "deepseek":
                 raw = drafting_engine.deepseek_generate(prompt, model)
+            elif name == "own":
+                import user_provider_keys
+
+                raw = user_provider_keys.generate(prompt)["text"]
             else:
                 raw = drafting_engine.gemini_generate(prompt, model)
-        return {**parse_provider_text(raw), "provider": name, "model": model,
-                "cost": {"status": usage_meter.cost_status(model)}}
+        cost = {"status": "user-paid"} if name == "own" else {"status": usage_meter.cost_status(model)}
+        return {**parse_provider_text(raw), "provider": name, "model": model, "cost": cost}
 
+    if request.get("chatProvider") == "own":  # the member's own key: no service-paid fallback
+        if not drafting_engine.provider_available("own"):
+            raise MablopError("provider_unavailable", "마이페이지에서 내 API key를 먼저 등록해 주세요.")
+        result = attempt("own")
+        result.update({"fallbackUsed": False, "streamSupport": False})
+        return result
     first = provider_policy.select_default_provider(drafting_engine.provider_available)
     result, used, attempts = drafting_engine._run_provider_chain(
         first, attempt,
@@ -239,6 +249,7 @@ def send_chat_turn(body, ctx, provider=None) -> dict:
             "message": message, "markdown": current, "history": history, "role": role["text"],
             "tier": tier, "bedrockFallback": bedrock_fallback,
             "failureFallback": gemini_policy.fallback_allowed(body.get("allowProviderFallback")),
+            "chatProvider": "own" if body.get("chatProvider") == "own" else None,
         },
         provider,
     )
